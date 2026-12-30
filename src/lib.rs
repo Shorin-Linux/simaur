@@ -100,7 +100,13 @@ impl Fail {
             Fail::Sandbox => ("sandbox", vec![]), Fail::Unsafe(v) => ("unsafe", all(v)), Fail::Many => ("many", vec![]), Fail::Changed => ("changed", vec![]), Fail::Files => ("files", vec![]), Fail::Root => ("root", vec![]), Fail::Lost => ("lost", vec![]), Fail::Locked => ("locked", vec![]), Fail::Space => ("space", vec![]), Fail::Stopped => ("stopped", vec![]), Fail::Other(s) => ("other", vec![s]),
         }
     }
-    pub fn json(&self) -> Json { let (k, v) = self.kind(); [("kind", k.into()), ("names", v.into_iter().map(Json::from).collect::<Vec<_>>().into())].into() }
+    pub fn json(&self) -> Json {
+        let (k, mut v) = self.kind();
+        let why = if let Fail::Build { why, .. } = self { let (w, n) = why.kind(); v.extend(n); Some(w) } else { None };
+        let mut m = vec![("kind".to_owned(), k.into()), ("names".into(), v.into_iter().map(Json::from).collect::<Vec<_>>().into())];
+        m.extend(why.map(|w| ("why".into(), w.into())));
+        Json::Map(m)
+    }
 }
 impl From<std::io::Error> for Fail {
     fn from(e: std::io::Error) -> Self { if matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT)) { Fail::Space } else { Fail::Other(e.to_string()) } }

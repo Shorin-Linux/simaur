@@ -26,7 +26,7 @@ Options:
       --user USER                as root: the user to build as, a temporary one by default
       --skip PACKAGE             with --from: leave out this AUR package, may be repeated
       --id ID                    with --from: stop if what was saved has changed
-      --json                     print JSON, for plan, fetch and updates
+      --json                     print JSON
       --history                  with --json, include the history of the build files
   -h, --help                     show this help
   -V, --version                  show the version

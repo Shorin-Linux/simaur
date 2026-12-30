@@ -13,8 +13,8 @@ pub struct Args { pub what: What, pub names: Vec<String>, /** Where `fetch` puts
 
 /// What each command takes. What it's called with otherwise is an error.
 const COMMANDS: [(&str, What, &[&str]); 6] = [
-    ("install", Install, &["--replace", "--rebuild", "--skip", "--keep-sources", "--makepkg-conf", "--aur", "--no-vaur", "--from", "--id", "--asdeps", "--keep-going", "--prefer", "--unsafe", "--yes", "--quiet", "--sandbox", "--sudo", "--user"]), ("plan", Plan, &["--rebuild", "--aur", "--no-vaur", "--json", "--history", "--asdeps", "--keep-going", "--prefer", "--sandbox", "--user"]), ("fetch", Fetch, &["--rebuild", "--aur", "--no-vaur", "--json", "--history", "--asdeps", "--keep-going", "--prefer", "--sandbox", "--user"]),
-    ("updates", Updates, &["--aur", "--no-vaur", "--json", "--user"]), ("update", Update, &["--replace", "--keep-sources", "--makepkg-conf", "--aur", "--no-vaur", "--prefer", "--unsafe", "--yes", "--quiet", "--sandbox", "--sudo", "--user"]), ("as-root", AsRoot, &[]),
+    ("install", Install, &["--json", "--replace", "--rebuild", "--skip", "--keep-sources", "--makepkg-conf", "--aur", "--no-vaur", "--from", "--id", "--asdeps", "--keep-going", "--prefer", "--unsafe", "--yes", "--quiet", "--sandbox", "--sudo", "--user"]), ("plan", Plan, &["--rebuild", "--aur", "--no-vaur", "--json", "--history", "--asdeps", "--keep-going", "--prefer", "--sandbox", "--user"]), ("fetch", Fetch, &["--rebuild", "--aur", "--no-vaur", "--json", "--history", "--asdeps", "--keep-going", "--prefer", "--sandbox", "--user"]),
+    ("updates", Updates, &["--aur", "--no-vaur", "--json", "--user"]), ("update", Update, &["--json", "--replace", "--keep-sources", "--makepkg-conf", "--aur", "--no-vaur", "--prefer", "--unsafe", "--yes", "--quiet", "--sandbox", "--sudo", "--user"]), ("as-root", AsRoot, &[]),
 ];
 /// What only counts while it's planned, which `--from` finds done.
 const PLANS: [&str; 6] = ["--rebuild", "--asdeps", "--keep-going", "--prefer", "--aur", "--no-vaur"];
@@ -76,7 +76,7 @@ mod tests {
         let a = of("--from=/x install --id 12").unwrap();
         assert_eq!((a.dir, a.id, a.names.len()), (Some("/x".into()), Some("12".into()), 0));
         assert_eq!((of("install --help").unwrap().what, of("-V").unwrap().what, of("update").unwrap().what), (Help, Version, Update));
-        for no in ["", "remove a", "install", "install --json a", "install --id 1 a", "install --from /x a", "install --from /x --asdeps", "plan --history a", "plan --keep-sources a", "install --skip b a", "install --rebuild --from /x", "update --rebuild", "plan --makepkg-conf /x a", "plan --aur http://a.org a", "install --aur https://a.org --from /x", "update --asdeps", "install --from", "install --unsafe", "install --yes=1 a", "install -x a", "install --what a", "fetch a", "fetch", "plan", "plan --yes a", "plan --replace a", "updates a", "update a", "as-root --yes", "as-root a", "-y"] { assert!(of(no).is_err(), "{no}"); }
+        for no in ["", "remove a", "install", "install --history --json a", "install --id 1 a", "install --from /x a", "install --from /x --asdeps", "plan --history a", "plan --keep-sources a", "install --skip b a", "install --rebuild --from /x", "update --rebuild", "plan --makepkg-conf /x a", "plan --aur http://a.org a", "install --aur https://a.org --from /x", "update --asdeps", "install --from", "install --unsafe", "install --yes=1 a", "install -x a", "install --what a", "fetch a", "fetch", "plan", "plan --yes a", "plan --replace a", "updates a", "update a", "as-root --yes", "as-root a", "-y"] { assert!(of(no).is_err(), "{no}"); }
         assert!(read(["install", "--sudo", " ", "a"].map(str::to_owned).into_iter()).is_err());
     }
 }

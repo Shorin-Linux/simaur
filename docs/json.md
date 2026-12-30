@@ -2,7 +2,7 @@
 
 > <sub>本文档由 Anthropic 的 Claude Opus 5.6 生成。</sub>
 
-`plan`、`fetch` 和 `updates` 使用 `--json` 时，向标准输出写入一行 JSON。提示和错误信息写入标准错误。
+`plan`、`fetch`、`updates`、`install` 和 `update` 使用 `--json` 时，向标准输出写入一行 JSON，出错和取消时也是如此。提示和错误信息写入标准错误。
 
 `format` 是格式的版本，目前为 `1`。已有字段的含义改变时，这个数字会增加；增加新的字段时，它保持不变，因此请忽略你不认识的字段。
 
@@ -137,13 +137,50 @@
 - `ignored` 表示软件包在 `pacman.conf` 的 `IgnorePkg` 中，`simaur update` 不会更新它。
 - `missing` 是已安装、但是软件库和 AUR 中都没有的软件包。
 
+## 安装和更新的结果
+
+`install` 和 `update` 在结束时输出结果。安装计划、pacman 和 makepkg 的输出都写入标准错误，或者使用 `--quiet` 写入日志。以下是 `simaur install --yes --quiet --json --keep-going fastfetch downgrade no-such-package` 的结果，其中省略了部分依赖：
+
+```json
+{
+  "format": 1,
+  "installed": [
+    { "name": "yyjson", "version": "0.13.0-1", "for": "needed" },
+    { "name": "fastfetch", "version": "2.73.1-1", "for": "asked" },
+    { "name": "downgrade", "version": "12.0.4-1", "for": "asked" }
+  ],
+  "current": [],
+  "marked": [],
+  "removed": [],
+  "left": [{ "name": "no-such-package", "error": { "kind": "missing", "names": ["no-such-package"] } }],
+  "failed": [],
+  "log": "/home/u/.cache/simaur/log/20261230-114141-42.log",
+  "error": { "kind": "missing", "names": ["no-such-package"] }
+}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `installed` | 已安装或更新的软件包。`for` 与安装计划中的含义相同，不包含只用于构建的软件包 |
+| `current` | 已安装并且无需更新的软件包 |
+| `marked` | 已标记为单独指定安装的软件包。使用 `--asdeps` 时，它是已保留为依赖的软件包 |
+| `removed` | 因为冲突而移除的软件包，不包含只用于构建的软件包 |
+| `left` | 没有尝试安装的软件包和原因 |
+| `failed` | 尝试安装但是没有成功的软件包和原因 |
+| `log` | 日志的路径。如果没有使用 `--quiet`，或者日志没有内容，它就是 `null` |
+| `error` | 退出代码不是 0 的原因，成功时为 `null` |
+
+如果在安装开始之前出错，前面的列表都是空的。
+
 ## 错误
 
-出错时输出以下内容，退出代码见[命令](command.md#退出代码)：
+`plan`、`fetch` 和 `updates` 出错时输出以下内容，退出代码见[命令](command.md#退出代码)。如果命令或选项有误，所有命令都输出这样的内容：
 
 ```json
 { "format": 1, "error": { "kind": "missing", "names": ["no-such-package"] } }
 ```
+
+如果 `plan` 或 `fetch` 使用了 `--keep-going`，并且所有软件包都无法安装，它们就输出安装计划，原因在 `left` 中。
 
 | `kind` | `names` 的内容 | 退出代码 |
 |---|---|---|
@@ -162,4 +199,26 @@
 | `many` | 空。一个安装计划最多包含 200 个 AUR 软件包基础 | 1 |
 | `space` | 空 | 11 |
 | `stopped` | 空 | 130 |
+| `usage` | 错误信息 | 2 |
+| `refused` | 空 | 3 |
+| `unsafe` | 被 VAUR 判定为不安全的软件包 | 5 |
+| `files` | 空。软件包中的文件已存在于系统中 | 6 |
+| `build` | 构建失败的软件包基础，后面可能还有相关的软件包。原因在 `why` 中 | 8 |
+| `root` | 空 | 9 |
+| `locked` | 空 | 10 |
+| `changed` | 空 | 12 |
+| `lost` | 空。以 root 身份运行的部分意外结束 | 1 |
 | `other` | 错误信息 | 1 |
+
+`build` 的 `why` 是以下内容之一：
+
+| `why` | 含义 |
+|---|---|
+| `sources` | 无法下载源文件 |
+| `sums` | 源文件与校验值不符 |
+| `signature` | 无法验证源文件的签名 |
+| `failed` | 构建失败 |
+| `lacks` | 没有生成 `names` 中的第二个软件包 |
+| `package` | 生成的软件包无效 |
+| `older` | 生成的软件包版本低于已安装的版本，`names` 中的第二项是它的名称 |
+| `needs` | 没有构建，因为 `names` 中的第二个软件包基础构建失败 |

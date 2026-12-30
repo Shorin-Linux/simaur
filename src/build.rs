@@ -23,9 +23,13 @@ use crate::{Fail, Options, web};
 /// Why something couldn't be built.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Why { /** What it was built from isn't there any more, or can't be had. */ Sources, /** It isn't what the recipe says, by its sum. */ Sums, /** It can't be told who signed it. */ Signature, /** It was built, but this package isn't among what came out. */ Lacks(String), /** What came out is older than what's installed. A project may have been put back, or its version is made up anew. */ Older { name: String, made: String, has: String }, /** What came out can't be read. */ Package, /** This one, which it's built with, couldn't be built itself. */ Needs(String), /** The rest: it says so itself. */ Failed }
+impl Why {
+    /// A name for other programs, and the package it's about if that isn't what was built.
+    pub fn kind(&self) -> (&'static str, Option<&str>) { match self { Why::Sources => ("sources", None), Why::Sums => ("sums", None), Why::Signature => ("signature", None), Why::Lacks(n) => ("lacks", Some(n)), Why::Older { name, .. } => ("older", Some(name)), Why::Package => ("package", None), Why::Needs(n) => ("needs", Some(n)), Why::Failed => ("failed", None) } }
+}
 /// Something about a package that only shows once it's built: that it takes something's place or passes for it, or a script that root runs and that none of the recipe's files is.
 #[derive(Clone, PartialEq, Debug)]
-pub enum Odd { Replaces(String), Provides(String), Script(Vec<u8>) }
+pub enum Odd { Replaces(String), Provides(String), Script(Vec<u8>), /** It has another version than this one, which its recipe has. */ Version(String) }
 /// A package that was built: the open file itself, so that nobody can put another one in its place.
 #[derive(Debug)]
 pub struct Built { /** The recipe it's from. */ pub base: String, pub file: File, pub size: u64, pub sum: String, pub local: Local, /** What the recipe hadn't said. */ pub odd: Vec<Odd> }
@@ -162,7 +166,9 @@ fn local(info: &str) -> Option<Local> {
 }
 /// What of it isn't as the recipe says, of all that pacman goes by. The recipe's list is made without its functions being run, so an honest one may add something there. What it can't be together with is compared when it's installed.
 fn odd(r: &Recipe, l: &Local, info: &str, script: Option<Vec<u8>>) -> Vec<Odd> {
-    let mut v: Vec<Odd> = script.filter(|s| !r.files.iter().any(|f| f.bytes == *s)).map(Odd::Script).into_iter().collect();
+    // Which one a project is at only shows now, and that's no surprise.
+    let other = (!r.is_moving() && l.version != r.info.version).then(|| Odd::Version(r.info.version.clone()));
+    let mut v: Vec<Odd> = other.into_iter().chain(script.filter(|s| !r.files.iter().any(|f| f.bytes == *s)).map(Odd::Script)).collect();
     // A library of python's has the version of the one there is in its name.
     let plain = |s: &str| { let n = wish(s).0; n.split_once(".so").map_or_else(|| n.to_owned(), |(a, b)| format!("{}.so{b}", a.replace(|c: char| c.is_ascii_digit(), ""))) };
     for (k, w) in info.lines().filter_map(|l| l.split_once(" = ")) {
@@ -318,6 +324,8 @@ mod tests {
     #[test]
     fn what_a_recipe_has_not_said() {
         let r = recipe("a", "\tprovides = libboost_mpi_python.so\n\tprovides = b=1");
+        let i = "pkgname = a\npkgver = 2-1\n";
+        assert_eq!(odd(&r, &local(i).unwrap(), i, None), [Odd::Version("1-1".into())]);
         let of = |info: &str, script: Option<&str>| { let i = format!("pkgname = a\npkgver = 1-1\n{info}"); odd(&r, &local(&i).unwrap(), &i, script.map(Into::into)) };
         assert_eq!(of("provides = libboost_mpi_python314.so=1.90.0-64\nprovides = b=2\nconflict = whatever\nreplaces = c<2\nprovides = libboost_mpi.so\nprovides = b1\n", None), [Odd::Replaces("c<2".into()), Odd::Provides("libboost_mpi.so".into()), Odd::Provides("b1".into())]);
         // One of the files that were looked at, or another one.

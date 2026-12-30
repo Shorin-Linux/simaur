@@ -76,7 +76,15 @@ simaur install --keep-going fastfetch downgrade no-such-package
 simaur install --yes fastfetch downgrade caffeine-ng
 ```
 
-使用 `--quiet` 可以把 pacman 和 makepkg 的输出写入日志，只显示 simaur 自己的消息。日志保存在缓存目录的 `log` 中，simaur 只保留最近 10 份。
+使用 `--quiet` 可以把 pacman 和 makepkg 的输出写入日志，只显示 simaur 自己的消息。日志保存在缓存目录的 `log` 中，simaur 只保留最近 10 份。如果出错，simaur 会显示日志的路径，其中也包含未能取得 root 权限的原因。
+
+使用 `--json` 可以在结束时得到结果，其中包括已安装、跳过和安装失败的软件包以及原因：
+
+```bash
+simaur install --yes --quiet --json --keep-going fastfetch downgrade no-such-package
+```
+
+格式见 [json.md](json.md#安装和更新的结果)。
 
 ## 审查构建文件
 
@@ -120,7 +128,11 @@ simaur updates
 simaur update
 ```
 
-`simaur updates` 只列出可更新的软件包，`simaur update` 更新它们。如果某个软件包无法更新，例如找不到新版本需要的依赖，simaur 会跳过它，更新其他软件包，最后列出跳过的软件包和原因。两者都会检查 `-git` 软件包的上游是否有新的提交。如果上游撤回了提交，构建出的版本可能低于已安装的版本。这时 simaur 保留已安装的版本，退出代码为 8，并且在上游或者构建文件改变之前不再重新构建它。如果你仍然希望安装较旧的版本，请使用 `simaur install --rebuild`。`pacman.conf` 中 `IgnorePkg` 列出的软件包不会更新。
+`simaur updates` 只列出可更新的软件包，`simaur update` 更新它们。两者都会检查 `-git` 软件包的上游是否有新的提交。`pacman.conf` 中 `IgnorePkg` 列出的软件包不会更新。
+
+如果某个软件包无法更新，例如找不到新版本需要的依赖，simaur 会跳过它，更新其他软件包，最后列出跳过的软件包和原因。如果可更新的软件包很多，simaur 会分批更新，每一批都有自己的安装计划。
+
+如果上游撤回了提交，构建出的版本可能低于已安装的版本。这时 simaur 保留已安装的版本，退出代码为 8，并且在上游或者构建文件改变之前不再重新构建它。如果你仍然希望安装较旧的版本，请使用 `simaur install --rebuild`。
 
 软件库中的软件包请使用 `pacman -Syu` 更新。请先更新软件库中的软件包，再运行 `simaur update`，因为新版本的 AUR 软件包是用已安装的库构建的。
 
@@ -214,7 +226,7 @@ simaur install --yes --user shorin downgrade
 | `--from 目录` | `install` | 安装 `simaur fetch` 保存的内容 |
 | `--skip 软件包` | `install` | 与 `--from` 一起使用，跳过这个 AUR 软件包，可多次使用 |
 | `--id 校验值` | `install` | 与 `--from` 一起使用，保存的内容有改动时停止 |
-| `--json` | `plan`、`fetch`、`updates` | 以 JSON 格式输出 |
+| `--json` | `plan`、`fetch`、`updates`、`install`、`update` | 以 JSON 格式输出 |
 | `--history` | `plan`、`fetch` | 与 `--json` 一起使用，输出中包含构建文件的修改历史和 AUR 中的信息 |
 
 ## 退出代码

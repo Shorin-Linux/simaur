@@ -103,7 +103,7 @@ simaur update                     更新 AUR 软件包
 | `-y, --yes` | 不询问 |
 | `--replace` | 与 `--yes` 一起使用，允许移除有冲突的已安装软件包 |
 | `-q, --quiet` | pacman 和 makepkg 的输出写入日志 |
-| `--json` | 以 JSON 输出（`plan`、`fetch`、`updates`） |
+| `--json` | 以 JSON 输出，`install` 和 `update` 在结束时输出结果 |
 | `--history` | JSON 中包含构建文件的修改历史 |
 | `--skip 软件包` | 与 `--from` 一起使用，跳过审查后拒绝的 AUR 软件包，可多次使用 |
 | `--id 校验值` | 与 `--from` 一起使用，内容不同时停止 |

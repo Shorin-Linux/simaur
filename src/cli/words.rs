@@ -25,7 +25,9 @@ pub fn code(f: &Fail) -> u8 {
         Fail::Root => 9, Fail::Locked => 10, Fail::Space => 11, Fail::Changed => 12, Fail::Outdated(_) => 13, Fail::Sandbox => 14, Fail::Recipe(_) => 15, Fail::Removes { .. } => 16, Fail::Stopped => 130, Fail::Many | Fail::Lost | Fail::Other(_) => 1,
     }
 }
-pub fn json(f: &Fail) -> Json { [("format", 1u64.into()), ("error", f.json())].into() }
+/// Why it ends, for other programs. What isn't a `Fail` has a name as well.
+pub fn json(error: Json) -> Json { [("format", 1u64.into()), ("error", error)].into() }
+pub fn error(kind: &str, names: &[&str]) -> Json { [("kind", kind.into()), ("names", names.iter().map(|n| Json::from(*n)).collect::<Vec<_>>().into())].into() }
 
 pub fn failed(f: &Fail) -> String {
     let all = |v: &[String]| v.join(" ");
@@ -59,9 +61,11 @@ pub fn failed(f: &Fail) -> String {
     }
 }
 pub fn told(t: Told) -> Option<String> { match t { Told::Waits => Some(tr!("其他程序正在使用 pacman，正在等待。", "another program is using pacman. Waiting.")), Told::Loads { .. } | Told::Writes => None } }
-pub fn odd(name: &str, o: &Odd) -> String {
+pub fn odd(l: &simaur::Local, o: &Odd) -> String {
+    let name = &l.name;
     match o {
         Odd::Replaces(w) => tr!("{name} 声明替代 {w}，构建文件中没有此声明。", "{name} replaces {w}, which its build files don't say."), Odd::Provides(w) => tr!("{name} 声明提供 {w}，构建文件中没有此声明。", "{name} provides {w}, which its build files don't say."),
+        Odd::Version(said) => tr!("{name} 的版本为 {}，与构建文件中的 {said} 不同。", "the version of {name} is {}, which isn't the {said} of its build files.", l.version),
         Odd::Script(_) => tr!("{name} 的安装脚本与构建文件中的不一致。", "the install script of {name} differs from the build files."),
     }
 }
@@ -128,7 +132,9 @@ mod tests {
     }
     #[test]
     fn what_other_programs_get() {
-        assert_eq!(json(&Fail::Missing(vec!["a\"".into(), "b".into()])).write(), r#"{"format":1,"error":{"kind":"missing","names":["a\"","b"]}}"#);
+        assert_eq!(json(Fail::Missing(vec!["a\"".into(), "b".into()]).json()).write(), r#"{"format":1,"error":{"kind":"missing","names":["a\"","b"]}}"#);
+        assert_eq!(Fail::Build { base: "a".into(), why: Why::Needs("b".into()) }.json().write(), r#"{"kind":"build","names":["a","b"],"why":"needs"}"#);
+        assert_eq!(error("usage", &["x"]).write(), r#"{"kind":"usage","names":["x"]}"#);
         assert_eq!([size(12), size(2048), size(5 << 20), size(3 << 30)], ["12 B", "2.0 KiB", "5.0 MiB", "3.0 GiB"]);
     }
 }
