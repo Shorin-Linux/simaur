@@ -108,14 +108,20 @@ pub fn run(c: &mut Command, stop: &AtomicBool, time: Option<Duration>, err: bool
 /// Listens to it until its end. As long as it says nothing, `out` gets just that every now and then. Once it's to stop it gets that signal, and is killed if it hasn't ended so long after that. Whether it went well.
 pub fn attend(child: &mut Child, mut from: io::PipeReader, stop: &mut dyn FnMut() -> bool, (signal, late): (i32, Duration), out: &mut dyn FnMut(&[u8])) -> io::Result<bool> {
     let (mut asked, mut over, mut b): (Option<Instant>, _, _) = (None, false, vec![0u8; 16 << 10]);
-    let end = loop {
-        let mut f = libc::pollfd { fd: if over { -1 } else { from.as_raw_fd() }, events: libc::POLLIN, revents: 0 };
+    // Whether something came within that time, its end included.
+    let mut hear = |over: &mut bool, time: i32, out: &mut dyn FnMut(&[u8])| {
+        let mut f = libc::pollfd { fd: if *over { -1 } else { from.as_raw_fd() }, events: libc::POLLIN, revents: 0 };
         // SAFETY: a descriptor of ours, or none.
-        let n = unsafe { libc::poll(&mut f, 1, if over { 10 } else { LOOK }) };
+        let n = unsafe { libc::poll(&mut f, 1, time) };
+        if n > 0 { match from.read(&mut b) { Ok(n) if n > 0 => out(&b[..n]), Err(e) if e.kind() == io::ErrorKind::Interrupted => {} _ => *over = true } }
+        n
+    };
+    let end = loop {
+        let time = if over { 10 } else { LOOK };
+        let n = hear(&mut over, time, out);
         if n == 0 { out(&[]); }
-        if n > 0 { match from.read(&mut b) { Ok(n) if n > 0 => out(&b[..n]), Err(e) if e.kind() == io::ErrorKind::Interrupted => {} _ => over = true } }
-        // Whoever else may still have the other end has nothing to say any more.
-        if n <= 0 && let Some(s) = child.try_wait()? { break s; }
+        // Whoever else may still have the other end has nothing to say any more. What it said last may have come just now, and that's no more than fits in there.
+        if n <= 0 && let Some(s) = child.try_wait()? { for _ in 0..64 { if over || hear(&mut over, 0, out) <= 0 { break; } } break s; }
         if asked.is_none() && stop() {
             asked = Some(Instant::now());
             // SAFETY: a child of ours that nobody has waited for yet.
@@ -212,6 +218,17 @@ mod tests {
     fn left(n: &str) -> usize { fs::read_dir("/proc").unwrap().flatten().filter(|e| fs::read(e.path().join("cmdline")).is_ok_and(|c| c.starts_with(n.as_bytes()))).count() }
     fn soon(f: impl Fn() -> bool) -> bool { (0..100).any(|_| { std::thread::sleep(Duration::from_millis(30)); f() }) }
 
+    #[test]
+    fn hears_the_last_words() {
+        // They come just after it was looked whether there are any, and with them the end.
+        let (from, to) = io::pipe().unwrap();
+        let mut c = Command::new("sh");
+        let mut child = c.args(["-c", "read x; echo last words"]).stdin(Stdio::piped()).stdout(to).spawn().unwrap();
+        drop(c);
+        let (mut go, mut v) = (child.stdin.take(), vec![]);
+        let ok = attend(&mut child, from, &mut || false, (libc::SIGTERM, LATE), &mut |b| { v.extend_from_slice(b); if b.is_empty() && go.take().is_some() { std::thread::sleep(Duration::from_millis(500)); } });
+        assert_eq!((ok.unwrap(), String::from_utf8(v).unwrap()), (true, "last words\n".into()));
+    }
     #[test]
     fn nobody_is_left_of_what_is_watched() {
         let name = format!("simaur-left-{}", std::process::id());
