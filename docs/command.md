@@ -32,10 +32,10 @@ simaur 先显示安装计划，然后询问一次。确认之后，它依次安�
 - 如果软件库中有提供者，就选择 pacman 默认的那一个。
 - 如果只有 AUR 中有提供者，就选择票数最多的那一个。
 
-安装计划会列出其他可选的软件包。如果你希望使用其中的另一个，请使用 `--prefer` 指定它：
+安装计划会列出其他可选的软件包。如果你希望使用其中的另一个，请使用 `--prefer` 指定它，例如用体积较小的运行环境代替完整的 JDK：
 
 ```bash
-simaur install --prefer fcron 软件包
+simaur install --prefer jre21-openjdk jdownloader2
 ```
 
 ## 无法安装的软件包
@@ -68,7 +68,7 @@ simaur install --yes fastfetch downgrade caffeine-ng
 `simaur fetch` 把安装计划和构建文件保存到一个新目录。每个软件包基础（pkgbase）的构建文件在同名的子目录中，安装计划在 `plan.json` 中：
 
 ```bash
-simaur fetch downgrade ./review
+simaur fetch downgrade yay-bin ./review
 ```
 
 审查之后，使用 `--from` 安装这个目录中的内容。如果目录中的文件与保存时不同，simaur 就停止：
@@ -87,7 +87,7 @@ simaur install --yes --from ./review --id "$(jq -r .id <<< "$plan")"
 如果你只拒绝其中的一部分软件包，请使用 `--skip` 跳过它们。simaur 也会跳过需要它们的软件包，以及不再需要的依赖：
 
 ```bash
-simaur install --from ./review --skip downgrade
+simaur install --from ./review --skip yay-bin
 ```
 
 如果你希望审查时参考构建文件的修改历史，例如与已安装版本相比的改动，请同时使用 `--json` 和 `--history`。simaur 这时会下载完整的历史，因此需要更长的时间。

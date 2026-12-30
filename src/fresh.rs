@@ -59,8 +59,8 @@ impl Updates {
 pub fn moved(v: &[(&Local, Found)], ask: &Ask) -> Vec<bool> {
     let at: Vec<usize> = { let k = ask.known(); (0..v.len()).filter(|n| v[*n].0.name.ends_with(GIT) && !k.moved.contains_key(&v[*n].0.name)).collect() };
     let infos = web::get(&at.iter().map(|n| format!("{}/cgit/aur.git/plain/.SRCINFO?h={}", ask.o.aur, escape(&v[*n].1.base))).collect::<Vec<_>>(), ask.room, ask.stop);
-    let mut infos: Vec<Option<Info>> = infos.into_iter().map(|b| match b { Ok(b) => Info::read(&String::from_utf8_lossy(&b)), Err(Miss::Down) => Some(Info::default()), Err(_) => None }).collect();
-    // Not every AUR has such pages, but all of them have the recipes.
+    let mut infos: Vec<Option<Info>> = infos.into_iter().map(|b| match b { Ok(b) => Info::read(&String::from_utf8_lossy(&b)), Err(Miss::Gone) => None, Err(_) => Some(Info::default()) }).collect();
+    // Not every AUR has such pages, but all of them have the recipes. One that only has too much to do isn't asked for more.
     let rest: Vec<usize> = (0..at.len()).filter(|n| infos[*n].is_none()).collect();
     for (n, r) in rest.iter().zip(ask.fetch(&rest.iter().map(|n| v[at[*n]].1.clone()).collect::<Vec<_>>())) { infos[*n] = r.ok().map(|r| r.info); }
     let all: Vec<(&Local, Vec<(String, String)>)> = at.iter().zip(infos).map(|(n, i)| (v[*n].0, i.map_or(vec![], |i| i.moving()))).collect();

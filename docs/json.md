@@ -36,7 +36,7 @@
       "danger": 0,
       "reason": "",
       "packages": [{ "name": "caffeine-ng", "for": "asked" }],
-      "needs": [],
+      "needs": ["python-pulsectl"],
       "files": [{ "path": "PKGBUILD", "size": 1542, "runs": false }]
     }
   ],
@@ -44,11 +44,11 @@
   "left": [{ "name": "no-such-package", "error": { "kind": "missing", "names": ["no-such-package"] } }],
   "choices": [
     {
-      "need": "cron",
-      "by": "timeshift",
+      "need": "opengl-driver",
+      "by": "libglvnd",
       "from": [
-        { "repo": "extra", "name": "cronie", "version": "1.7.2-2", "votes": 0 },
-        { "repo": "extra", "name": "fcron", "version": "3.4.0-2", "votes": 0 }
+        { "repo": "extra", "name": "mesa", "version": "1:26.3.3-1", "votes": 0 },
+        { "repo": "extra", "name": "nvidia-utils", "version": "620.85.02-1", "votes": 0 }
       ]
     }
   ],
