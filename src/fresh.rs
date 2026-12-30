@@ -74,8 +74,8 @@ fn is_new(l: &Local, v: &[(String, String)], ask: &Ask) -> Option<bool> {
     // It may have been built since, and wasn't newer.
     let last_time = Note::of(l, ask.o);
     let known: Vec<&str> = std::iter::once(&l.version).chain(last_time.as_ref().map(|n| &n.made)).flat_map(|v| commits(v)).collect();
-    // It has several of them, or none is in the version: then it's by when the last change was made.
-    if known.is_empty() {
+    // It has several of them, or none is in the version it had last: then it's by when the last change was made.
+    if commits(last_time.as_ref().map_or(&l.version, |n| &n.made)).next().is_none() {
         let built: i64 = noted(&l.name, &l.version, "BUILDDATE")?.parse::<i64>().ok()?.max(last_time.map_or(0, |n| n.time));
         return Some(v.iter().take(3).any(|(u, at)| last(u, at, ask).is_some_and(|t| t > built)));
     }

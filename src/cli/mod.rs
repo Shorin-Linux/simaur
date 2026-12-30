@@ -180,7 +180,8 @@ impl Run {
                 let mut p = match self.a.dir.clone() { Some(d) => self.skipped(self.rooted(|| Plan::load(&d, self.a.id.as_deref()))?)?, None => simaur::plan(&self.a.names, &self.o, &STOP)? };
                 if !p.aur.is_empty() && p.sandbox && !self.o.sandbox { return Err(Fail::Sandbox.into()); }
                 if !p.aur.is_empty() && self.a.sandbox && !p.sandbox { wrong(&tr!("安装计划不使用沙盒，请重新运行 simaur fetch。", "this was planned without a sandbox. Run simaur fetch again.")); return Err(Over::of(&Fail::Sandbox)); }
-                if self.o.keeps && let Some(why) = p.unasked() { return Err(why.into()); }
+                // What was saved was planned without anybody being asked. Once it's all there, nothing goes any more.
+                if self.o.keeps && self.a.dir.is_some() && let Some(why) = p.unasked() && !p.is_done() { return Err(why.into()); }
                 let mut r = if self.a.partial { self.partly(&mut p) } else { self.go_on(&p) };
                 while matches!(r, Err(Over(AGAIN, _))) {
                     p = simaur::plan(&self.a.names, &self.o, &STOP)?;

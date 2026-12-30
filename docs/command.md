@@ -48,9 +48,9 @@ simaur install --prefer jre21-openjdk jdownloader2
 simaur install --yes --replace caffeine-ng
 ```
 
-以下情况与 `pacman -Syu` 相同，不需要 `--replace`：
+以下情况不需要 `--replace`：
 
-- 软件库声明新的软件包替代已安装的软件包。
+- 软件库声明新的软件包替代已安装的软件包，`pacman -Syu` 也会这样替换。
 - 两个软件包来自同一份构建文件，例如新版本把它们合并成了一个。
 
 ## 无法安装的软件包

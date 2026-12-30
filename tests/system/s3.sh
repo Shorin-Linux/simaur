@@ -14,7 +14,7 @@ HAS=z-was NOT=z-new NEVER="building" SAYS="installing z-new would remove z-was.*
 SAYS="Removed: z-was-1-1 .in conflict with z-new" t "the plan names it" 0 simaur plan z-new; HAS="z-was o-first" NOT=z-new SAYS="left out z-new: installing z-new would remove" t "with --keep-going the rest is installed" 16 $I -k z-new o-first
 HAS="z-new o-new" NOT="z-was o-was" t "if it was allowed" 0 $I --replace z-new o-new; pacman -Rns --noconfirm z-new o-new > /dev/null 2>&1; $I z-was o-was > /dev/null 2>&1
 echo "--- a plan that was looked at"
-rm -rf $P; t "fetch" 0 simaur fetch z-new $P; HAS=z-was NOT=z-new NEVER="building" SAYS="would remove z-was" t "--yes doesn't agree to that" 16 $I --from $P; HAS=z-new NOT=z-was t "together with --replace it does" 0 $I --replace --from $P
+rm -rf $P; t "fetch" 0 simaur fetch z-new $P; HAS=z-was NOT=z-new NEVER="building" SAYS="would remove z-was" t "--yes doesn't agree to that" 16 $I --from $P; HAS=z-new NOT=z-was t "together with --replace it does" 0 $I --replace --from $P; SAYS="up to date" t "once it's done there's nothing to agree to" 0 $I --from $P
 pacman -Rns --noconfirm z-new > /dev/null 2>&1; $I z-was > /dev/null 2>&1; HAS=z-new NOT=z-was SAYS="Removed: z-was" t "somebody agreed at the terminal" 0 python3 -I /t/at.py -t 60 "[Y/n]=y" -- simaur install z-new; pacman -Rns --noconfirm z-new > /dev/null 2>&1; $I z-was > /dev/null 2>&1
 echo "--- update"
 aur <<P

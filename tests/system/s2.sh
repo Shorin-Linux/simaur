@@ -9,6 +9,21 @@ SAYS="up to date" NEVER="building" t "not again for nothing" 0 simaur update --y
 cat /var/cache/simaur/made /home/u/.cache/simaur/made 2>/dev/null
 more "commit(R + '/codework/proj', {'a': '10'}, R + '/code/proj.git'); commit(R + '/codework/proj', {'a': '11'}, R + '/code/proj.git')"; SAYS="installed: f-proj-git" t "once there's something newer it goes on" 0 simaur update --yes; is "it's that one" "$(pacman -Q f-proj-git | cut -d. -f1)" "f-proj-git r3"
 more "shutil.rmtree(R + '/codework/proj'); commit(R + '/codework/proj', {'a': '20'}, R + '/code/proj.git')"; SAYS="installed: f-proj-git" t "an older one if it's wanted" 0 $I --rebuild f-proj-git; is "it's that one" "$(pacman -Q f-proj-git | cut -d. -f1)" "f-proj-git r1"; SAYS="up to date" t "and that's the newest" 0 simaur updates
+more "commit(R + '/codework/proj', {'a': '21'}, R + '/code/proj.git')"; SAYS="installed: f-proj-git" t "and on it goes" 0 simaur update --yes
+more "
+i = 100
+while True:
+    shutil.rmtree(R + '/codework/proj'); i += 1
+    if commit(R + '/codework/proj', {'a': str(i)}, R + '/code/proj.git')[:7].isdigit(): break"
+SAYS="which is older than" t "put back to one that looks like a day" 8 simaur update --yes; SAYS="up to date" NEVER="building" t "that one is known again as well" 0 simaur update --yes; drop f-proj-git
+echo "--- a change while it's built"
+aur <<'P'
+commit(R + '/codework/late', {'a': '1'}, R + '/code/late.git')
+add('z-late-git', p('z-late-git', ver='5', build='touch /tmp/late-is-built 2> /dev/null || :; for i in $(seq 100); do [ ! -e /tmp/late-waits ] || sleep .1; done', more='source=(git+https://code.example.org/late.git)\nsha256sums=(SKIP)\npkgver() { cat late/v; }'))
+P
+more "commit(R + '/codework/late', {'v': '6'}, R + '/code/late.git')"; HAS=z-late-git t "the first one" 0 $I z-late-git
+more "commit(R + '/codework/late', {'v': '4'}, R + '/code/late.git')"; rm -f /tmp/late-is-built; touch /tmp/late-waits; (for i in $(seq 300); do [ -e /tmp/late-is-built ] && break; sleep .1; done; more "commit(R + '/codework/late', {'v': '7'}, R + '/code/late.git')"; rm /tmp/late-waits) & SAYS="built as 4-1" t "it's older, and changes meanwhile" 8 simaur update --yes; wait $!
+SAYS="installed: z-late-git" t "that isn't missed" 0 simaur update --yes; is "it's that one" "$(pacman -Q z-late-git)" "z-late-git 7-1"
 echo "--- a new state under the same version"
 aur <<'P'
 commit(R + '/codework/same', {'a': '1'}, R + '/code/same.git')

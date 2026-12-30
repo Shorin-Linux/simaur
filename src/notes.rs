@@ -13,9 +13,9 @@ use crate::recipe::is_behind;
 
 /// That a package was built and which version that gave.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Note { pub name: String, /** The version its recipe has. */ pub said: String, /** The one it made. */ pub made: String, /** When, in seconds. */ pub time: i64 }
+pub struct Note { pub name: String, /** The version its recipe has. */ pub said: String, /** The one it made. */ pub made: String, /** When that began, in seconds. A project may have changed before it was done. */ pub time: i64 }
 impl Note {
-    pub(crate) fn now(name: &str, said: &str, made: &str) -> Note { Note { name: name.into(), said: said.into(), made: made.into(), time: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) } }
+    pub(crate) fn new(name: &str, said: &str, made: &str, time: i64) -> Note { Note { name: name.into(), said: said.into(), made: made.into(), time } }
     /// Remembers it in [`Options::notes`], in the place of what was there about this package. Whoever may write there has to do it.
     pub fn keep(&self, o: &Options) -> io::Result<()> {
         let mut v = read(&o.notes);
@@ -32,6 +32,7 @@ impl Note {
     /// What's known about this one, if that's still of use: the installed one is at least as new.
     pub(crate) fn of(l: &Local, o: &Options) -> Option<Note> { read(&o.notes).into_iter().find(|n| n.name == l.name && !is_behind(&l.version, &n.made)) }
 }
+pub fn now() -> i64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
 fn read(p: &Path) -> Vec<Note> {
     fs::read_to_string(p).unwrap_or_default().lines().filter_map(|l| {
         let [name, said, made, time] = l.split(' ').collect::<Vec<_>>()[..] else { return None };
@@ -52,10 +53,10 @@ mod tests {
         let o = Options { notes: t.path().join("a/made"), ..Options::new(t.path().into()) };
         let a = |v: &str| l("a", v, &[], &[], &[]);
         assert!(is_newer("7-1", &a("1-1"), &o) && !is_newer("1-1", &a("1-1"), &o));
-        Note::now("a", "7-1", "1-1").keep(&o).unwrap();
+        Note::new("a", "7-1", "1-1", 5).keep(&o).unwrap();
         // It would only give the same once more, until the recipe is another one or what's there is older than that.
         assert!(!is_newer("7-1", &a("1-1"), &o) && !is_newer("7-1", &a("2-1"), &o) && is_newer("7-2", &a("1-1"), &o) && is_newer("7-1", &a("0-1"), &o) && is_newer("7-1", &l("b", "1-1", &[], &[], &[]), &o));
-        Note::now("a", "8-1", "2-1").keep(&o).unwrap();
+        Note::new("a", "8-1", "2-1", 6).keep(&o).unwrap();
         assert_eq!((read(&o.notes).len(), Note::of(&a("2-1"), &o).unwrap().said), (1, "8-1".into()));
         fs::write(&o.notes, "a 1-1 2-1\n-a 1-1 1-1 5\na 1-1 1-1 x\n\na 3-1 1-1 5\n").unwrap();
         assert_eq!(read(&o.notes), [Note { name: "a".into(), said: "3-1".into(), made: "1-1".into(), time: 5 }]);

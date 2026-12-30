@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::check::{is_name, is_version};
 use crate::jail::{Run, WITH, jail, weight, writes};
-use crate::notes::Note;
+use crate::notes::{Note, now};
 use crate::pacman::{Local, clean, installed};
 use crate::plan::{For, Plan, sum_of};
 use crate::process::{Plain, Room, remove, watched};
@@ -185,12 +185,13 @@ impl Plan {
         if self.sandbox && !o.sandbox { return Err(Fail::Sandbox); }
         let needs = part.recipe.info.needs(&part.names());
         if let Some(p) = self.aur[..n].iter().find(|p| p.packages.iter().any(|q| needs.iter().any(|d| p.recipe.info.serves(&q.0, d)) && !built.iter().any(|b| b.local.name == q.0))) { return Err(Fail::Build { base: part.recipe.base.clone(), why: Why::Needs(p.recipe.base.clone()) }); }
+        let begun = now();
         let made = make(&part.recipe, &part.names(), built, &Options { sandbox: self.sandbox, ..o.clone() }, stop, tell);
         if stop.load(Relaxed) { return Err(Fail::Stopped); }
         let (made, said, mut old) = (made?, &part.recipe.info.version, None);
         for (b, why) in made.iter().map(|b| (b, self.why(b))).filter(|b| b.1 != For::Build) {
             let (v, has) = (&b.local.version, installed(&b.local.name).filter(|h| is_behind(&b.local.version, h)));
-            if has.is_some() || is_behind(v, said) { tell(Step::Made(Note::now(&b.local.name, said, v))); }
+            if has.is_some() || is_behind(v, said) { tell(Step::Made(Note::new(&b.local.name, said, v, begun))); }
             // Nothing goes back to an older version unless it's to be built whatever it is.
             if let Some(has) = has && !(self.rebuild && why == For::Asked) { old.get_or_insert(Why::Older { name: b.local.name.clone(), made: v.clone(), has }); }
         }
