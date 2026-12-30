@@ -399,8 +399,6 @@ fn clear(set: Set) {
     let v = unneeded(l.iter().filter(|l| is_aside(l)).map(|l| l.name.clone()).collect(), &l);
     if !v.is_empty() {
         // Whoever told us what to do is gone, so this waits for the others on its own.
-        let mut nobody = Input { bytes: vec![], over: false };
-        nobody.over = false;
         for _ in 0..400 { if Path::new(check::LOCK).symlink_metadata().is_err() { break; } std::thread::sleep(SOON); }
         if pacman_does(&["-Rn"], &v, None, set).is_err() { return; }
         for n in &v { say(&format!("gone {n}")); }

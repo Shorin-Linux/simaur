@@ -128,7 +128,7 @@ simaur install --yes --user shorin downgrade
 | 10 | pacman 的数据库已被锁定，并且没有正在运行的 pacman |
 | 11 | 磁盘空间不足 |
 | 12 | 内容与计划不符，例如 `--from` 的目录有改动 |
-| 13 | 需要先更新系统 |
+| 13 | 需要先更新系统，或者 pacman 还没有下载软件库的数据库 |
 | 14 | 使用了 `--sandbox`，但是沙盒不可用 |
 | 130 | 已取消 |
 
@@ -136,5 +136,5 @@ simaur install --yes --user shorin downgrade
 
 ## 文件
 
-- `~/.cache/simaur`：缓存目录，使用环境变量 `XDG_CACHE_HOME` 可以更改位置。以 root 身份运行时，缓存目录是 `/var/cache/simaur`。simaur 没有运行时，你可以随时删除它。
+- `~/.cache/simaur`：缓存目录，使用环境变量 `XDG_CACHE_HOME` 可以更改位置。以 root 身份运行时，缓存目录是 `/var/cache/simaur`。simaur 没有运行时，你可以随时删除它。如果 simaur 被强制终止，它会在下一次运行时清理留下的工作目录。
 - `/var/cache/simaur/tools`：记录只为构建而安装的软件包。如果安装中途断电，simaur 下一次安装软件包时会移除它们。
