@@ -20,7 +20,7 @@ use crate::build::{Built, again};
 use crate::check::{self, Item, is_name, is_sum, is_version};
 use crate::pacman::{self, Far, clean, locals, noted};
 use crate::plan::{Gone, sum_of};
-use crate::process::{Room, attend, bare};
+use crate::process::{Room, attend, bare, sweep};
 
 /// Where files are put that only root may touch, and in it what was only installed aside and is still there.
 const HOME: &str = "/var/cache/simaur";
@@ -235,6 +235,8 @@ pub fn serve() -> bool {
     say("ready");
     while let Some(j) = input.job() { match j.run(&mut input, &set) { Ok(()) => say("done"), Err(f) => say(&say_why(&f)) } }
     if let Some(_last) = runs.last() { clear(&set); fs::remove_file(RUNS).ok(); }
+    // Whoever told us what to do may have been killed, and what they had begun goes on for a moment.
+    for _ in 0..20 { if !sweep(Path::new(HOME)) { break; } std::thread::sleep(SOON); }
     fs::remove_dir(HOME).ok();
     true
 }
@@ -273,7 +275,16 @@ impl Job {
         self.want.retain(|w| !l.iter().any(|l| l.name == w.name && l.version == w.version));
         if self.files.is_empty() { what = self.want.iter().map(|w| format!("{}/{}", w.repo, w.name)).collect(); }
         if what.is_empty() { return Ok(()); }
-        for _ in 0..20 { free(input)?; match self.go(&what, input, set) { Err(Fail::Locked) => { say("wait"); std::thread::sleep(SOON); } r => return r } }
+        let mut once = false;
+        for _ in 0..20 {
+            free(input)?;
+            match self.go(&what, input, set) {
+                Err(Fail::Locked) => { say("wait"); std::thread::sleep(SOON); }
+                // pacman has removed the file that was damaged, so it's downloaded anew.
+                Err(Fail::Other(s)) if s == DAMAGED && !once => once = true,
+                r => return r,
+            }
+        }
         Err(Fail::Locked)
     }
     fn go(&self, what: &[String], input: &mut Input, set: Set) -> Result<(), Fail> {
@@ -338,6 +349,7 @@ fn translated(domain: &str, s: &str) -> String {
     // SAFETY: two texts that end where they should, and what comes back stays or is the second of them.
     unsafe { std::ffi::CStr::from_ptr(dgettext(d.as_ptr(), t.as_ptr())) }.to_string_lossy().into_owned()
 }
+const DAMAGED: &str = "invalid or corrupted package (checksum)";
 /// Why pacman didn't do it, by the short reasons it has for that.
 fn failed(out: &str, of: &dyn Fn(&str, &str) -> String) -> Fail {
     let alpm = |s: &str| out.contains(&of("libalpm", s));
@@ -347,7 +359,9 @@ fn failed(out: &str, of: &dyn Fn(&str, &str) -> String) -> Fail {
     // The servers have a newer one by now than pacman's lists.
     if out.contains("requested URL returned error: 404") { return Fail::Outdated(vec![]); }
     if alpm("failed to retrieve some files") { return Fail::Offline; }
-    if alpm("invalid or corrupted package") { return Fail::Outdated(vec![]); }
+    if alpm(DAMAGED) { return Fail::Other(DAMAGED.into()); }
+    // Whoever signed it isn't known yet.
+    if alpm("invalid or corrupted package (PGP signature)") { return Fail::Outdated(vec![]); }
     // What went wrong comes last but for how many weren't installed then, which begins like nothing else.
     let begin = of("pacman", "error: ");
     Fail::Other(clean(out.lines().rfind(|l| l.starts_with(&begin)).map(|l| &l[begin.len()..]).or_else(|| out.lines().rfind(|l| !l.trim().is_empty())).unwrap_or("pacman")))
@@ -448,7 +462,7 @@ mod tests {
         for (s, f) in [
             ("error: failed to synchronize all databases (unable to lock database)", Fail::Locked), ("error: Partition / too full: 9 blocks needed, 1 blocks free\nerror: failed to commit transaction (not enough free disk space)", Fail::Space),
             ("error: failed to commit transaction (conflicting files)\nsimv: /usr/bin/simv exists in filesystem (owned by other)", Fail::Files), ("error: failed retrieving file 'x.pkg.tar.zst' from mirror : The requested URL returned error: 404\nerror: failed to commit transaction (failed to retrieve some files)", Fail::Outdated(vec![])),
-            ("error: failed retrieving file 'x.pkg.tar.zst' from mirror : Could not resolve host: mirror\nerror: failed to commit transaction (failed to retrieve some files)", Fail::Offline), ("error: x: signature from \"A <a@b>\" is unknown trust\nerror: failed to commit transaction (invalid or corrupted package (PGP signature))", Fail::Outdated(vec![])), ("a\nerror: what is this\nnothing done\n\n", Fail::Other("what is this".into())), ("a\n\n", Fail::Other("a".into())),
+            ("error: failed retrieving file 'x.pkg.tar.zst' from mirror : Could not resolve host: mirror\nerror: failed to commit transaction (failed to retrieve some files)", Fail::Offline), ("error: x: signature from \"A <a@b>\" is unknown trust\nerror: failed to commit transaction (invalid or corrupted package (PGP signature))", Fail::Outdated(vec![])), ("error: failed to commit transaction (invalid or corrupted package (checksum))", Fail::Other(DAMAGED.into())), ("a\nerror: what is this\nnothing done\n\n", Fail::Other("what is this".into())), ("a\n\n", Fail::Other("a".into())),
         ] { assert_eq!(failed(s, &same), f, "{s}"); }
         assert_eq!(failed("错误：无法提交处理 (有冲突的文件)", &|_, s| if s == "conflicting files" { "有冲突的文件".into() } else { s.into() }), Fail::Files);
         assert_eq!(translated("nowhere", "as it is"), "as it is");

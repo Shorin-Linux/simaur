@@ -140,7 +140,7 @@ impl Room {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         static SWEPT: Once = Once::new();
         fs::create_dir_all(cache)?;
-        SWEPT.call_once(|| sweep(cache));
+        SWEPT.call_once(|| { sweep(cache); });
         loop {
             let path = cache.join(format!("{ROOM}{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
             // The cache may go just then, as it was empty.
@@ -153,8 +153,12 @@ impl Room {
 }
 impl Drop for Room { fn drop(&mut self) { remove(&self.path); } }
 fn hold(p: &Path) -> Option<File> { File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(p).ok().filter(|f| f.try_lock().is_ok()) }
-/// Removes those whose programs were killed.
-pub fn sweep(cache: &Path) { for e in fs::read_dir(cache).into_iter().flatten().flatten() { if e.file_name().to_string_lossy().starts_with(ROOM) && let Some(_held) = hold(&e.path()) { remove(&e.path()); } } }
+/// Removes those whose programs were killed. Whether there were any.
+pub fn sweep(cache: &Path) -> bool {
+    let mut any = false;
+    for e in fs::read_dir(cache).into_iter().flatten().flatten() { if e.file_name().to_string_lossy().starts_with(ROOM) && let Some(_held) = hold(&e.path()) { remove(&e.path()); any = true; } }
+    any
+}
 /// Removes a folder with all that's in it, however deep that goes and whatever it doesn't allow. No link is followed.
 pub fn remove(d: &Path) {
     if fs::remove_dir_all(d).is_ok() || d.symlink_metadata().is_err() { return; }
@@ -243,7 +247,7 @@ mod tests {
         fs::write(old.join("a/b/c"), "x").unwrap();
         fs::set_permissions(old.join("a/b"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
         std::os::unix::fs::symlink("/usr", old.join("a/l")).unwrap();
-        sweep(d.path());
+        assert!(sweep(d.path()) && !sweep(d.path()));
         assert!(mine.path().exists() && !old.exists());
         let p = mine.path().to_owned();
         drop(mine);

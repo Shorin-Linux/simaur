@@ -97,7 +97,7 @@ pub fn plan(p: &Plan, colour: bool) -> String {
     if !go.is_empty() { s += &tr!("构建依赖，完成后移除（{}）：{}\n", "Build dependencies, removed afterwards ({}): {}\n", go.len(), go.join("  ")); }
     for g in &p.remove { s += &tr!("移除：{}-{}（与 {} 冲突）\n", "Removed: {}-{} (in conflict with {})\n", g.name, g.version, g.by); }
     if p.download() > 0 { s += &tr!("下载大小：{}\n", "Download size: {}\n", size(p.download())); }
-    if !p.current.is_empty() { s += &(current(&p.current) + "\n"); }
+    if !p.current.is_empty() { s += &tr!("已安装，无需更新：{}\n", "Installed and up to date: {}\n", p.current.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ")); }
     s
 }
 pub fn updates(u: &Updates, colour: bool) -> String {

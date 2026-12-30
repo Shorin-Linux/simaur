@@ -179,7 +179,7 @@ impl Ask<'_> {
         let mut out = vec![];
         if !run(c.args(["--", &url, "HEAD:refs/heads/simaur"]), self.stop, Some(LONG), true, &mut |b| if out.len() < LARGE { out.extend_from_slice(b) })? {
             let out = String::from_utf8_lossy(&out);
-            return Err(if out.contains("No space left on device") || out.contains("Disk quota exceeded") { Fail::Space } else if out.contains("find remote ref") { Fail::Missing(vec![f.name.clone()]) } else { self.missed(if out.contains("Could not resolve") || out.contains("Failed to connect") || out.contains("Couldn't connect") { Miss::Down } else { Miss::Server }, &url) });
+            return Err(if out.contains("No space left on device") || out.contains("Disk quota exceeded") { Fail::Space } else if out.contains("find remote ref") || out.contains("/' not found") { Fail::Missing(vec![f.name.clone()]) } else { self.missed(if out.contains("Could not resolve") || out.contains("Failed to connect") || out.contains("Couldn't connect") { Miss::Down } else { Miss::Server }, &url) });
         }
         let at = f.commit.as_deref().unwrap_or("refs/heads/simaur");
         let bad = || Fail::Recipe(f.base.clone());

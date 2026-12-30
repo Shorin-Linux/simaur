@@ -27,7 +27,7 @@ pub use info::Info;
 pub use json::Json;
 pub use pacman::{Local, clean, locals};
 pub use plan::{For, Gone, Package, Part, Plan};
-pub use process::{Plain, Room, sweep};
+pub use process::{Plain, Room};
 pub use recipe::{File, Recipe, Verdict};
 pub use root::{Action, Root, Told, serve};
 pub use versions::compare;

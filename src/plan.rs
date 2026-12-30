@@ -159,6 +159,8 @@ pub fn make(names: &[String], renew: &[String], o: &Options, stop: &AtomicBool) 
     let new: Vec<Local> = all.into_iter().map(|f| f.local).chain(p.aur.iter().flat_map(|p| p.packages.iter().filter(|n| !o.sandbox || n.1 != For::Build).map(|n| p.recipe.info.as_local(&n.0)))).collect();
     for (n, a) in new.iter().enumerate() { if let Some(b) = new[n + 1..].iter().find(|b| is_against(a, b)) { return Err(Fail::Conflict(a.name.clone(), b.name.clone())); } }
     let gone = pacman::conflicts(&new, &l);
+    // One that was asked for as well doesn't go for another.
+    if let Some((l, by)) = gone.iter().find(|g| p.current.iter().any(|c| c.name == g.0.name)) { return Err(Fail::Conflict(by.clone(), l.name.clone())); }
     let broken = pacman::broken(&new, &gone.iter().map(|g| g.0.clone()).collect::<Vec<_>>(), &l);
     if !broken.is_empty() { return Err(Fail::Breaks(broken)); }
     p.remove = gone.into_iter().map(|(l, by)| Gone { name: l.name, version: l.version, by }).collect();

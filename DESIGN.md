@@ -17,7 +17,7 @@ simaur 从 AUR 安装软件。它由一个 Rust 库和一个建立在库之上�
 |---|---|---|
 | 1. 查询并制定计划，下载构建文件 | `plan` | `simaur plan`、`simaur fetch` |
 | 2. 决定 | 调用者 | 询问一次，或者 `--yes` |
-| 3. 安装软件仓库中的软件包 | `Plan::before`、`Root::run` | `simaur install` |
+| 3. 安装软件库中的软件包 | `Plan::before`、`Root::run` | `simaur install` |
 | 4. 构建 | `Plan::build` | 同上 |
 | 5. 安装构建出的软件包 | `Plan::after`、`Root::run` | 同上 |
 | 6. 移除仅用于构建的软件包 | `Root::end` | 同上 |
@@ -33,7 +33,7 @@ use std::sync::atomic::AtomicBool;
 let options = simaur::Options::new("/home/me/.cache/example".into());
 let stop = AtomicBool::new(false); // 设为 true 即可中止任何一步
 
-let plan = simaur::plan(&["paru".into()], &options, &stop)?;
+let plan = simaur::plan(&["downgrade".into()], &options, &stop)?;
 for part in &plan.aur {
     println!("{} {:?}", part.recipe.base, part.recipe.verdict); // VAUR 的判定
     for file in &part.recipe.files { /* 供审查的构建文件 */ }
@@ -45,13 +45,13 @@ for action in plan.before() { root.run(&action, &stop, &mut |_| {})?; }
 let mut built = vec![];
 for n in 0..plan.aur.len() {
     plan.build(n, &mut built, &options, &stop, &mut |output| {})?;
-    for action in plan.after(n, &built)? { root.run(&action, &stop, &mut |_| {})?; }
+    for action in plan.after(n, &built) { root.run(&action, &stop, &mut |_| {})?; }
 }
 root.end();
 ```
 
 - `Options`：缓存目录，是否使用 VAUR，是否使用沙盒。`Options::new` 会检查沙盒是否可用。
-- `Plan`：`names`（请求的名称）、`current`（已安装且无需更新）、`repository`（软件仓库中的软件包）、`aur`（按构建顺序排列的构建文件和软件包）、`remove`（因冲突而移除）。每个软件包都标明用途：`Asked`（请求安装）、`Needed`（运行时依赖）、`Build`（仅用于构建）。
+- `Plan`：`names`（请求的名称）、`current`（已安装且无需更新）、`repository`（软件库中的软件包）、`aur`（按构建顺序排列的构建文件和软件包）、`remove`（因冲突而移除）。每个软件包都标明用途：`Asked`（请求安装）、`Needed`（运行时依赖）、`Build`（仅用于构建）。
 - `Plan::save`、`Plan::load`：把计划和构建文件写入目录，以及重新读取。`Plan::id` 是全部内容的校验值，任何一个字节不同，校验值就不同。
 - `Action`：一次 pacman 安装，包含软件包、允许安装的全部内容、允许移除的软件包。自带 root 程序的调用者可以自己执行它，不使用 `Root`。
 - `updates`：已安装的 AUR 软件包中有新版本的部分，包括 `-git` 软件包。
@@ -94,7 +94,7 @@ simaur update                     更新 AUR 软件包
 先审查、再安装同一份文件：
 
 ```bash
-plan=$(simaur fetch --json paru ./review) || exit
+plan=$(simaur fetch --json downgrade ./review) || exit
 # 审查 ./review 中的文件
 simaur install --yes --from ./review --id "$(jq -r .id <<< "$plan")"
 ```
