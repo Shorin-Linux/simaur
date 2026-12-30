@@ -103,6 +103,8 @@ impl Run {
             _ => {
                 self.shut_in()?;
                 let p = match self.a.dir.clone() { Some(d) => self.rooted(|| Plan::load(&d, self.a.id.as_deref()))?, None => simaur::plan(&self.a.names, &self.o, &STOP)? };
+                if !p.aur.is_empty() && p.sandbox && !self.o.sandbox { return Err(Fail::Sandbox.into()); }
+                if !p.aur.is_empty() && self.a.sandbox && !p.sandbox { wrong(&tr!("安装计划不使用沙盒，请重新运行 simaur fetch。", "this was planned without a sandbox. Run simaur fetch again.")); return Err(Over(code(&Fail::Sandbox))); }
                 if self.a.partial { return self.partly(p); }
                 self.go_on(&p)
             }
@@ -155,7 +157,14 @@ impl Run {
         let bad: Vec<&str> = self.refused(p).iter().map(|a| a.packages[0].0.as_str()).collect();
         if !bad.is_empty() { wrong(&tr!("以下软件包被 VAUR 判定为不安全，未安装：{}。如果仍要安装，请使用 --unsafe 指定。", "not installed, as VAUR rated these unsafe: {}. Name them with --unsafe to install them anyway.", bad.join(" "))); return Err(Over(UNSAFE)); }
         if !self.a.yes { ask()?; }
-        let mut root = Root::start(&mut self.as_root()?)?;
+        // Once this runs, nobody cleans up any more. Until then what's to be marked may have gone, as somebody else had only built with it.
+        let mut root = Root::start(&mut self.as_root()?, &STOP)?;
+        let has = simaur::locals();
+        if self.a.yes && self.a.dir.is_none() && !p.mark.iter().all(|m| has.iter().any(|l| l.name == m.name)) {
+            root.end();
+            let p = simaur::plan(&p.names, &self.o, &STOP)?;
+            return self.install(&p);
+        }
         let mut built = vec![];
         let r = self.steps(p, &mut root, &mut built);
         let gone = root.end();

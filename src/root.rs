@@ -59,32 +59,46 @@ pub enum Told { /** Somebody else is installing something. */ Waits, /** From no
 /// The part that runs as root, once it runs.
 pub struct Root { child: Child, to: ChildStdin, from: ChildStdout, had: Vec<u8> }
 impl Root {
-    /// `c` has to run [`serve`] as root, however it gets there. It's given stdin and stdout, and what pacman says goes to its stderr.
-    pub fn start(c: &mut Command) -> Result<Root, Fail> {
+    /// `c` has to run [`serve`] as root, however it gets there. It's given stdin and stdout, and what pacman says goes to its stderr. That's `Locked` if nothing could be installed as long as somebody who was cut off has pacman's lock.
+    pub fn start(c: &mut Command, stop: &AtomicBool) -> Result<Root, Fail> {
         let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|_| Fail::Root)?;
         let (Some(to), Some(from)) = (child.stdin.take(), child.stdout.take()) else { return Err(Fail::Root) };
         let mut r = Root { child, to, from, had: vec![] };
         let own: String = LANGUAGE.iter().filter_map(|k| std::env::var(k).ok().filter(|v| is_plain(v)).map(|v| format!("set {k} {v}\n"))).collect();
         // It has ended already if the user couldn't become root, and then nobody reads that.
         r.to.write_all(format!("{own}hello\n").as_bytes()).ok();
-        match r.line(None) { Some(l) if l == "ready" => Ok(r), _ => { r.child.wait().ok(); Err(Fail::Root) } }
+        let l = r.line(&mut |r| {
+            if !stop.load(Relaxed) { return true; }
+            // Whoever asks for the password may not be ours to end, but has nobody left to ask once this program is gone.
+            // SAFETY: a child of ours that nobody has waited for yet.
+            unsafe { libc::kill(r.child.id() as i32, libc::SIGTERM); }
+            for _ in 0..10 { if !matches!(r.child.try_wait(), Ok(None)) { break; } std::thread::sleep(Duration::from_millis(100)); }
+            false
+        });
+        match l.as_deref() {
+            Some("ready") => Ok(r),
+            _ if stop.load(Relaxed) => Err(Fail::Stopped),
+            l => { let why = if l == Some("locked") { Fail::Locked } else { Fail::Root }; r.end(); Err(why) }
+        }
     }
-    /// The next line. With `stop` it's told that it's to stop once that's so.
-    fn line(&mut self, stop: Option<&AtomicBool>) -> Option<String> {
-        let mut told = false;
+    /// The next line. None if there's none any more, or if `on` doesn't want to wait for it any longer.
+    fn line(&mut self, on: &mut dyn FnMut(&mut Self) -> bool) -> Option<String> {
         loop {
             if let Some(i) = self.had.iter().position(|b| *b == b'\n') { let l: Vec<u8> = self.had.drain(..=i).collect(); return String::from_utf8(l[..i].to_vec()).ok(); }
             let mut f = libc::pollfd { fd: self.from.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             // SAFETY: a descriptor of ours.
             if unsafe { libc::poll(&mut f, 1, 100) } > 0 { let mut b = [0; 4096]; match self.from.read(&mut b) { Ok(0) | Err(_) => return None, Ok(n) => self.had.extend_from_slice(&b[..n]) } }
-            if !told && stop.is_some_and(|s| s.load(Relaxed)) { told = true; self.to.write_all(b"cancel\n").ok(); }
+            if !on(self) { return None; }
         }
     }
     /// Has it done, or stopped as long as that's possible. After that the next one may follow.
     pub fn run(&mut self, a: &Action, stop: &AtomicBool, tell: &mut dyn FnMut(Told)) -> Result<(), Fail> {
         self.to.write_all(a.write().as_bytes()).map_err(|_| Fail::Lost)?;
         for f in &a.files { let n = io::copy(&mut again(&f.file)?.take(f.size), &mut self.to).map_err(|_| Fail::Lost)?; if n != f.size { return Err(Fail::Changed); } }
-        loop { match self.line(Some(stop)).ok_or(Fail::Lost)?.as_str() { "wait" => tell(Told::Waits), "write" => tell(Told::Writes), "done" => return Ok(()), l => return Err(said(l)) } }
+        let mut told = false;
+        // It's told once that it's to stop.
+        let on = &mut |r: &mut Self| { if !told && stop.load(Relaxed) { told = true; r.to.write_all(b"cancel\n").ok(); } true };
+        loop { match self.line(on).ok_or(Fail::Lost)?.as_str() { "wait" => tell(Told::Waits), "write" => tell(Told::Writes), "done" => return Ok(()), l => return Err(said(l)) } }
     }
     /// Nothing follows. What was installed aside and that nothing needs is removed, and what that was comes back.
     pub fn end(self) -> Vec<String> {
@@ -242,8 +256,11 @@ pub fn serve() -> bool {
     }
     // From now on nothing goes that was only there for building.
     let Some(runs) = Runs::new(&mut input) else { return true };
-    say("ready");
-    while let Some(j) = input.job() { match j.run(&mut input, &set) { Ok(()) => say("done"), Err(f) => say(&say_why(&f)) } }
+    // That would only show once something has been built.
+    if is_left() { say("locked"); } else {
+        say("ready");
+        while let Some(j) = input.job() { match j.run(&mut input, &set) { Ok(()) => say("done"), Err(f) => say(&say_why(&f)) } }
+    }
     if let Some(_last) = runs.last() { clear(&set); fs::remove_file(RUNS).ok(); }
     // Whoever told us what to do may have been killed, and what they had begun goes on for a moment.
     for _ in 0..20 { if !sweep(Path::new(HOME)) { break; } std::thread::sleep(SOON); }
@@ -347,6 +364,8 @@ fn patiently(input: &mut Input, f: &mut dyn FnMut(&mut Input) -> Result<(), Fail
     }
     Err(Fail::Locked)
 }
+/// Whether whoever has left pacman's lock there was cut off. One that's just being made isn't open for a moment.
+fn is_left() -> bool { (0..4).all(|n| { if n > 0 { std::thread::sleep(SOON); } Path::new(check::LOCK).symlink_metadata().is_ok() && !check::is_busy() }) }
 /// Waits while somebody else is installing something, which pacman wouldn't. If nobody has the lock, whoever left it there was cut off.
 fn free(input: &mut Input) -> Result<(), Fail> {
     let (begun, mut told, mut left) = (Instant::now(), false, 0);
@@ -436,7 +455,11 @@ fn clear(set: Set) {
     let v = unneeded(l.iter().filter(|l| is_aside(l)).map(|l| l.name.clone()).collect(), &l);
     if !v.is_empty() {
         // Whoever told us what to do is gone, so this waits for the others on its own.
-        for _ in 0..400 { if Path::new(check::LOCK).symlink_metadata().is_err() { break; } std::thread::sleep(SOON); }
+        for _ in 0..400 {
+            if Path::new(check::LOCK).symlink_metadata().is_err() { break; }
+            if is_left() { return; }
+            std::thread::sleep(SOON);
+        }
         if pacman_does(&["-Rn"], &v, None, set).is_err() { return; }
         for n in &v { say(&format!("gone {n}")); }
     }

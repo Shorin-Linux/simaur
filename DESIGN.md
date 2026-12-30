@@ -43,7 +43,7 @@ for part in &plan.aur {
 }
 
 // 由调用者决定如何取得 root 权限，另一端运行 simaur::serve()。
-let mut root = simaur::Root::start(Command::new("sudo").args(["simaur", "as-root"]))?;
+let mut root = simaur::Root::start(Command::new("sudo").args(["simaur", "as-root"]), &stop)?;
 if let Some(action) = plan.before() { root.run(&action, &stop, &mut |_| {})?; }
 let mut built = vec![];
 for n in 0..plan.aur.len() {
