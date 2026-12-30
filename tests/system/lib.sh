@@ -17,3 +17,10 @@ as_u() { bash /t/as_u.sh "$@"; }
 drop() { pacman -Rns --noconfirm "$@" > /dev/null 2>&1; }
 # Packages made here are called o-something and get a cache of their own, as others by the same name may be in the usual one.
 apart() { mkdir -p /var/cache/pacman/own; find /var/cache/pacman/pkg -maxdepth 1 -type f ! -name 'o-*' -exec ln -sft /var/cache/pacman/own {} +; sed -i 's|^\[options\]|&\nCacheDir = /var/cache/pacman/own/|' /etc/pacman.conf; }
+# More recipes for it, or whatever else, as lines of Python on stdin; and with "more" a change to a project.
+aur() { { echo "exec(open('/t/recipes.py').read().split('\n')[1])"; cat; } > /tmp/s.py; python3 -I /t/aur.py setup /tmp/s.py; }
+more() { echo "src = open('/t/aur.py').read().split('if sys.argv[1]')[0]; exec(src); $1" > /tmp/more.py; python3 -I /tmp/more.py; }
+# own <name> <version> <megabytes> [install script] [line of .PKGINFO...]: a package in a repository of our own.
+own() { mkdir -p /srv/own; python3 -I /t/repo.py make /srv/own "$@"; [ -n "${OWN:-}" ] || { setsid python3 -I /t/repo.py serve /srv/own 8089 > /dev/null 2>&1 & OWN=$!; sleep .5; }; }
+is() { n=$((n + 1)); if [ "$2" = "$3" ]; then echo "ok    $1"; else bad=$((bad + 1)); echo "WRONG $1: $2 for $3"; fi; }
+there() { pacman -Q "$@" 2>/dev/null | xargs; }

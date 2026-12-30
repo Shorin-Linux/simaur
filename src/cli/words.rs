@@ -99,7 +99,7 @@ pub fn plan(p: &Plan, colour: bool) -> String {
     if p.download() > 0 { s += &tr!("下载大小：{}\n", "Download size: {}\n", size(p.download())); }
     if !p.current.is_empty() { s += &tr!("已安装，无需更新：{}\n", "Installed and up to date: {}\n", names(&p.current)); }
     for (n, why) in &p.left { s += &tr!("跳过：{n}（{}）\n", "Left out: {n} ({})\n", failed(why).trim_end_matches(['。', '.'])); }
-    if !p.mark.is_empty() { s += &tr!("标记为单独指定安装：{}\n", "Marked as explicitly installed: {}\n", names(&p.mark)); }
+    if !p.mark.is_empty() { s += &if p.asdeps { tr!("保留为依赖：{}\n", "Kept as dependencies: {}\n", names(&p.mark)) } else { tr!("标记为单独指定安装：{}\n", "Marked as explicitly installed: {}\n", names(&p.mark)) }; }
     s
 }
 pub fn updates(u: &Updates, colour: bool) -> String {

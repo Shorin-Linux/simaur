@@ -47,7 +47,7 @@ impl Reason {
 /// What has to be run as root: pacman is to install these at once, and nothing but what's in `plan`.
 #[derive(Debug)]
 pub struct Action<'a> {
-    /** Those that are there already, and that the user wants from now on. */ pub mark: Vec<Item>,
+    /** Those that are there already and are to stay: as the user's own, or for others if somebody has only built with them so far. */ pub mark: Vec<(Item, Reason)>,
     /** What's to be installed, by its repository. That's `local` for all of them if they're files. */ pub want: Vec<(Item, Reason)>,
     /** The files, in the same order. */ pub files: Vec<&'a Built>,
     pub plan: Vec<Item>, /** Installed ones that may be removed, as they can't be there together with a new one. */ pub gone: Vec<Gone>,
@@ -77,7 +77,12 @@ impl Root {
         });
         match l.as_deref() {
             Some("ready") => Ok(r),
-            _ if stop.load(Relaxed) => Err(Fail::Stopped),
+            _ if stop.load(Relaxed) => {
+                // Whoever asks may take longer to end than anybody wants to wait.
+                let Root { mut child, .. } = r;
+                if matches!(child.try_wait(), Ok(None)) { std::thread::spawn(move || child.wait()); }
+                Err(Fail::Stopped)
+            }
             l => { let why = if l == Some("locked") { Fail::Locked } else { Fail::Root }; r.end(); Err(why) }
         }
     }
@@ -134,7 +139,7 @@ impl Action<'_> {
     fn write(&self) -> String {
         let line = |k: &str, i: &Item| format!("{k} {} {} {}\n", i.repo, i.name, i.version);
         let mut s = format!("{}\n", if self.files.is_empty() { "get" } else { "put" });
-        for i in &self.mark { s += &line("mark", i); }
+        for (i, r) in &self.mark { s += &line(&format!("mark {}", r.name()), i); }
         if self.files.is_empty() { for (i, r) in &self.want { s += &line(&format!("want {}", r.name()), i); } }
         for (f, (_, r)) in self.files.iter().zip(&self.want) { s += &format!("file {} {} {} {} {}\n", r.name(), f.size, f.sum, f.local.name, f.local.version); }
         for i in &self.plan { s += &line("plan", i); }
@@ -147,7 +152,7 @@ impl Action<'_> {
 struct Sent { size: u64, sum: String }
 /// An action as it came in.
 #[derive(Debug, PartialEq, Default)]
-struct Job { mark: Vec<Item>, want: Vec<(Item, Reason)>, files: Vec<Sent>, plan: Vec<Item>, gone: Vec<Item> }
+struct Job { mark: Vec<(Item, Reason)>, want: Vec<(Item, Reason)>, files: Vec<Sent>, plan: Vec<Item>, gone: Vec<Item> }
 impl Job {
     fn read(lines: &[String]) -> Option<Self> {
         let (kind, rest) = lines.split_first()?;
@@ -158,7 +163,7 @@ impl Job {
             let local = |v: &str| Item::read(v).filter(|i| i.repo == "local");
             match k {
                 "want" if !put => { let (r, v) = v.split_once(' ')?; j.want.push((Item::read(v).filter(|i| i.repo != "local")?, Reason::read(r)?)); }
-                "mark" => j.mark.push(local(v)?),
+                "mark" => { let (r, v) = v.split_once(' ')?; j.mark.push((local(v)?, Reason::read(r).filter(|r| *r != Reason::Aside)?)); }
                 "gone" => j.gone.push(local(v)?),
                 "plan" => j.plan.push(Item::read(v)?),
                 "file" if put => {
@@ -173,7 +178,7 @@ impl Job {
         }
         // All that's asked for has to be in the plan, nothing else in there is a file, and what's to be there afterwards doesn't go.
         let known = j.want.iter().all(|w| j.plan.contains(&w.0)) && j.plan.iter().filter(|p| p.repo == "local").count() == j.files.len();
-        (known && j.gone.iter().all(|g| !j.plan.iter().chain(&j.mark).any(|p| p.name == g.name)) && !(j.want.is_empty() && j.mark.is_empty())).then_some(j)
+        (known && j.gone.iter().all(|g| !j.plan.iter().chain(j.mark.iter().map(|m| &m.0)).any(|p| p.name == g.name)) && !(j.want.is_empty() && j.mark.is_empty())).then_some(j)
     }
 }
 
@@ -299,7 +304,7 @@ impl Job {
         if let Some(e) = bad { return Err(e); }
         // Somebody may have installed or removed some of it meanwhile.
         let l = locals();
-        if !self.mark.iter().all(|m| l.iter().any(|l| l.name == m.name)) { return Err(Fail::Changed); }
+        if !self.mark.iter().all(|m| l.iter().any(|l| l.name == m.0.name)) { return Err(Fail::Changed); }
         self.mark(&l, input, set)?;
         if self.files.is_empty() {
             self.want.retain(|(w, _)| !l.iter().any(|l| l.name == w.name && l.version == w.version));
@@ -336,12 +341,12 @@ impl Job {
         if !others.is_empty() { patiently(input, &mut |_| pacman_does(&["-D", "--asdeps"], &others, None, set, &mut || {}))?; }
         self.mark(&locals(), input, set)
     }
-    /// Those the user wants and that are there are marked so, and don't go at the end, whoever has installed them.
+    /// Those the user wants and that are there are marked so. They don't go at the end, whoever has installed them, and neither do those that are wanted for something else.
     fn mark(&self, l: &[pacman::Local], input: &mut Input, set: Set) -> Result<(), Fail> {
-        let own = self.mark.iter().chain(self.want.iter().filter(|w| w.1 == Reason::Own).map(|w| &w.0));
-        let own: Vec<String> = own.filter(|i| l.iter().any(|l| l.name == i.name && pacman::is_for_others(l))).map(|i| i.name.clone()).collect();
+        let of = |r: Reason| self.mark.iter().chain(&self.want).filter(|w| w.1 == r && l.iter().any(|l| l.name == w.0.name && pacman::is_for_others(l))).map(|w| w.0.name.clone()).collect::<Vec<_>>();
+        let (own, others, borrowed) = (of(Reason::Own), of(Reason::Other), borrowed());
+        note(&own.iter().chain(others.iter().filter(|n| borrowed.contains_key(*n))).map(String::as_str).collect::<Vec<_>>(), false)?;
         if own.is_empty() { return Ok(()); }
-        note(&own.iter().map(String::as_str).collect::<Vec<_>>(), false)?;
         patiently(input, &mut |_| pacman_does(&["-D", "--asexplicit"], &own, None, set, &mut || {}))
     }
     /// Whether what pacman would do now is no more than what was agreed to.
@@ -445,10 +450,12 @@ fn note(names: &[&str], goes: bool) -> Result<(), Fail> {
     if names.is_empty() { return Ok(()); }
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     fs::create_dir_all(HOME)?;
-    let mut f = File::options().append(true).create(true).mode(0o600).open(Path::new(HOME).join(TOOLS))?;
+    let mut f = File::options().append(true).create(true).mode(0o644).open(Path::new(HOME).join(TOOLS))?;
     f.write_all(names.iter().map(|n| if goes { format!("{n} {now}\n") } else { format!("{n} -\n") }).collect::<String>().as_bytes())?;
     Ok(f.sync_all()?)
 }
+/// What's only there as long as somebody builds with it. Everybody may know that.
+pub fn borrowed() -> HashMap<String, u64> { remembered(&fs::read_to_string(Path::new(HOME).join(TOOLS)).unwrap_or_default()) }
 /// Since when each of those is to go.
 fn remembered(s: &str) -> HashMap<String, u64> {
     let mut m = HashMap::new();
@@ -469,21 +476,18 @@ fn unneeded(mut v: Vec<String>, l: &[pacman::Local]) -> Vec<String> {
 /// Removes what was only there for building. What something needs stays, and what the user has asked for since.
 fn clear(set: Set) {
     let f = Path::new(HOME).join(TOOLS);
-    let Ok(s) = fs::read_to_string(&f) else { return };
-    let (since, l) = (remembered(&s), locals());
-    let is_aside = |l: &pacman::Local| since.get(&l.name).is_some_and(|t| pacman::is_for_others(l) && noted(&l.name, &l.version, "INSTALLDATE").and_then(|d| d.parse::<u64>().ok()).is_some_and(|d| d >= *t));
-    let v = unneeded(l.iter().filter(|l| is_aside(l)).map(|l| l.name.clone()).collect(), &l);
-    if !v.is_empty() {
-        // Whoever told us what to do is gone, so this waits for the others on its own.
-        for _ in 0..400 {
-            if Path::new(check::LOCK).symlink_metadata().is_err() { break; }
-            if is_left() { return; }
-            std::thread::sleep(SOON);
-        }
-        if pacman_does(&["-Rn"], &v, None, set, &mut || {}).is_err() { return; }
+    // Whoever told us what to do is gone, so this waits for the others on its own. Only after that it's known what they've done.
+    for _ in 0..400 {
+        if f.symlink_metadata().is_err() { return; }
+        if Path::new(check::LOCK).symlink_metadata().is_ok() { if is_left() { return; } std::thread::sleep(SOON); continue; }
+        let (since, l) = (borrowed(), locals());
+        let is_aside = |l: &pacman::Local| since.get(&l.name).is_some_and(|t| pacman::is_for_others(l) && noted(&l.name, &l.version, "INSTALLDATE").and_then(|d| d.parse::<u64>().ok()).is_some_and(|d| d >= *t));
+        let v = unneeded(l.iter().filter(|l| is_aside(l)).map(|l| l.name.clone()).collect(), &l);
+        if !v.is_empty() { match pacman_does(&["-Rn"], &v, None, set, &mut || {}) { Ok(()) => {} Err(Fail::Locked) => continue, Err(_) => return } }
         for n in &v { say(&format!("gone {n}")); }
+        fs::remove_file(f).ok();
+        return;
     }
-    fs::remove_file(f).ok();
 }
 
 #[cfg(test)]
@@ -505,15 +509,15 @@ mod tests {
     #[test]
     fn takes_only_what_is_whole() {
         let sum = "0f".repeat(32);
-        let j = job("get\nmark local here 1-1\nwant own extra gtk3 1:3-1\nplan extra gtk3 1:3-1\nplan core glib 2-1\ngone local old 1-1").unwrap();
+        let j = job("get\nmark own local here 1-1\nwant own extra gtk3 1:3-1\nplan extra gtk3 1:3-1\nplan core glib 2-1\ngone local old 1-1").unwrap();
         assert_eq!((j.mark.len(), j.want[0].1, j.plan.len(), j.gone.len()), (1, Reason::Own, 2, 1));
         assert!(job("get\nwant aside extra a 1\nplan extra a 1").unwrap().want[0].1 == Reason::Aside && job(&format!("put\nfile other 5 {sum} simv 1-1\nplan local simv 1-1")).unwrap().want[0].1 == Reason::Other);
-        assert!(job("get\nmark local a 1").is_some());
+        assert!(job("get\nmark own local a 1\nmark other local b 1").is_some());
         let bad = [
             "", "get", "run\nwant own extra a 1", "get\nwant own extra a 1", "get\nwant own extra a 1\nplan extra a 2", "get\nplan extra a 1", "get --root=/x\nwant own extra a 1\nplan extra a 1", "get\nwant own local a 1\nplan local a 1",
             "get\nwant own extra --root=/tmp 1\nplan extra --root=/tmp 1", "get\nwant own ../x a 1\nplan ../x a 1", "get\nwant own extra a/b 1\nplan extra a/b 1", "get\nwant own extra a 1 --dbonly\nplan extra a 1 --dbonly", "get\nwant own extra a 1\nplan extra a 1\nplan local b 1",
             "get\nfile 1 x a 1", "get\nwant own extra a 1\nplan extra a 1\nwhatever", "put\nplan local a 1", "put\nwant own extra a 1\nplan extra a 1", "get\nwant own extra a 1\nplan extra a 1\ngone extra b 2", "get\nwant own extra a 1\nplan extra a 1\ngone local a 0",
-            "get\nwant extra a 1\nplan extra a 1", "get\nwant mine extra a 1\nplan extra a 1", "get aside\nwant own extra a 1\nplan extra a 1", "get\nmark extra a 1", "get\nmark local -a 1", "get\nmark local a 1\ngone local a 1",
+            "get\nwant extra a 1\nplan extra a 1", "get\nwant mine extra a 1\nplan extra a 1", "get aside\nwant own extra a 1\nplan extra a 1", "get\nmark own extra a 1", "get\nmark own local -a 1", "get\nmark own local a 1\ngone local a 1", "get\nmark local a 1", "get\nmark aside local a 1",
         ];
         for b in bad { assert_eq!(job(b), None, "{b}"); }
         for f in [format!("0 {sum} a 1"), format!("-1 {sum} a 1"), format!("99999999999999999999 {sum} a 1"), format!("99999999999999 {sum} a 1"), "5 abc a 1".into(), format!("5 {sum} -a 1"), format!("5 {sum} a /1"), format!("5 {sum} a 1 x"), format!("5 {sum} b 1")] { assert_eq!(job(&format!("put\nfile own {f}\nplan local a 1")), None, "{f}"); }
@@ -527,10 +531,32 @@ mod tests {
         for no in ["set PATH /tmp\nhello\n", "set LANG ../x\nhello\n", "set LANG $(id)\nhello\n", "get\n"] { assert_eq!(Input { bytes: no.into(), over: true }.hello(), None, "{no}"); }
         let item = |n: &str| Item { repo: "extra".into(), name: n.into(), version: "1-1".into() };
         let d = Item { repo: "local".into(), ..item("d") };
-        let a = Action { mark: vec![d], want: vec![(item("a"), Reason::Aside), (item("b"), Reason::Own)], files: vec![], plan: vec![item("a"), item("b")], gone: vec![Gone { name: "c".into(), version: "2".into(), by: "a".into(), automatic: false }] };
+        let a = Action { mark: vec![(d, Reason::Other)], want: vec![(item("a"), Reason::Aside), (item("b"), Reason::Own)], files: vec![], plan: vec![item("a"), item("b")], gone: vec![Gone { name: "c".into(), version: "2".into(), by: "a".into(), automatic: false }] };
         let lines: Vec<String> = a.write().lines().filter(|l| *l != "go").map(str::to_owned).collect();
         assert_eq!(Job::read(&lines), Some(Job { mark: a.mark, want: a.want, files: vec![], plan: a.plan, gone: vec![Item { repo: "local".into(), name: "c".into(), version: "2".into() }] }));
         for f in [Fail::Locked, Fail::Space, Fail::Stopped, Fail::Changed, Fail::Offline, Fail::Files, Fail::Outdated(vec!["a".into(), "b".into()]), Fail::Breaks(vec!["a".into()]), Fail::Needs { what: "a>=1".into(), by: "b".into() }, Fail::Other("what is this".into()), Fail::Conflict("a".into(), "b".into())] { assert_eq!(said(&say_why(&f)), f); }
+    }
+    #[test]
+    fn nobody_waits_for_who_asks() {
+        // It takes longer to end than anybody waits for, and nothing is left of it afterwards.
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("pid");
+        let mut c = Command::new("sh");
+        c.args(["-c", "trap '' TERM; echo $$ > \"$0.new\"; mv \"$0.new\" \"$0\"; exec sleep 2"]).arg(&f);
+        let stop = AtomicBool::new(false);
+        let begun = std::thread::scope(|s| {
+            let r = s.spawn(|| Root::start(&mut c, &stop).map(|_| ()));
+            while !f.exists() { std::thread::sleep(Duration::from_millis(10)); }
+            let now = Instant::now();
+            stop.store(true, Relaxed);
+            assert_eq!(r.join().unwrap(), Err(Fail::Stopped));
+            now
+        });
+        assert!(begun.elapsed() < Duration::from_millis(1900));
+        let of = Path::new("/proc").join(fs::read_to_string(&f).unwrap().trim());
+        assert!(of.exists());
+        for _ in 0..100 { if !of.exists() { return; } std::thread::sleep(Duration::from_millis(100)); }
+        panic!("it's still there");
     }
     #[test]
     fn no_more_than_was_agreed_to() {

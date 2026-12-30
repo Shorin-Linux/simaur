@@ -1,7 +1,6 @@
 # Several that provide what's needed. WITH=bubblewrap or not.
 . /t/lib.sh; start "$WITH"; [ -z "${USER_:-}" ] || AS="bash /t/as_u.sh"; I="simaur install --yes"
 j() { ${AS:-} simaur plan --json "$@" 2>/dev/null | python3 -I -c 'import json,sys; j=json.load(sys.stdin); print(*[f"{c[chr(110)+"eed"]} by {c["by"]}: " + " ".join(f"{o["repo"]}/{o["name"]}" for o in c["from"]) for c in j["choices"]], sep="; ")'; }
-is() { n=$((n + 1)); if [ "$2" = "$3" ]; then echo "ok    $1"; else bad=$((bad + 1)); echo "WRONG $1: $2 for $3"; fi; }
 why() { pacman -Qi "$1" 2>/dev/null | sed -n 's/^Install Reason *: //p' | grep -q "$2" || { bad=$((bad + 1)); echo "WRONG $1 isn't $2"; }; }
 cat > /tmp/v.py <<'P'
 exec(open('/t/recipes.py').read().split('\n')[1])

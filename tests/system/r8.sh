@@ -1,6 +1,5 @@
 # The user's own settings for makepkg. WITH=bubblewrap or not.
 . /t/lib.sh; start "$WITH"; I="simaur install --yes"
-is() { n=$((n + 1)); if [ "$2" = "$3" ]; then echo "ok    $1"; else bad=$((bad + 1)); echo "WRONG $1: $2 for $3"; fi; }
 cat > /tmp/s.py <<'P'
 exec(open('/t/recipes.py').read().split('\n')[1])
 add('s-app', p('s-app', build='echo "C=$CFLAGS= M=$MAKEFLAGS= R=$RUSTFLAGS= D=$PKGDEST= O=${OPTIONS[*]}= B=${BUILDENV[*]}="'))

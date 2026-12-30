@@ -1,6 +1,5 @@
 # Sources that are kept, as the user u in the VM. First without a sandbox and with servers of our own, then in one with real ones.
 . /t/lib.sh; start ""; AS="bash /t/as_u.sh"; I="simaur install --yes --keep-sources"; export KEEPS=sources; C=/home/u/.cache/simaur; O=$C/sources-open
-is() { n=$((n + 1)); if [ "$2" = "$3" ]; then echo "ok    $1"; else bad=$((bad + 1)); echo "WRONG $1: $2 for $3"; fi; }
 got() { grep -c "GET /files/k.bin" /tmp/aur.log; }; list() { ls -A $1 2>/dev/null | sort | tr '\n' ' '; }
 mk() { cat > /tmp/k.py <<P
 exec(open('/t/recipes.py').read().split('\n')[1])

@@ -219,7 +219,7 @@ impl Run {
         for q in &p.repository { if q.why == simaur::For::Asked { if of(&q.item.name).is_some() { yes.push(q.item.name.as_str()) } else { no.push(q.item.name.as_str()) } } }
         for (n, w) in p.aur.iter().flat_map(|a| &a.packages) { if *w == simaur::For::Asked { if of(n).is_some_and(|l| built.iter().any(|b: &Built| b.local.name == *n && b.local.version == l.version)) { yes.push(n) } else { no.push(n) } } }
         if !yes.is_empty() { done(&tr!("已安装：{}", "installed: {}", yes.join(" "))); }
-        if r.is_ok() && !p.mark.is_empty() { done(&tr!("已标记为单独指定安装：{}", "marked as explicitly installed: {}", words::names(&p.mark))); }
+        if r.is_ok() && !p.mark.is_empty() { let v = words::names(&p.mark); done(&if p.asdeps { tr!("已保留为依赖：{v}", "kept as dependencies: {v}") } else { tr!("已标记为单独指定安装：{v}", "marked as explicitly installed: {v}") }); }
         if !no.is_empty() { wrong(&tr!("未安装：{}", "not installed: {}", no.join(" "))); }
         if let (Err(_), Some((l, _))) = (&r, &self.log) { note(&tr!("日志：{}", "log: {}", l.display())); }
         r

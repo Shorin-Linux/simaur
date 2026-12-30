@@ -1,9 +1,7 @@
 # What's installed only goes if somebody said so.
 . /t/lib.sh; apart; start "$WITH"; I="simaur install --yes"; [ -z "${USER_:-}" ] || AS="bash /t/as_u.sh"
-R="exec(open('/t/recipes.py').read().split('\n')[1])"; aur() { { echo "$R"; cat; } > /tmp/s.py; python3 -I /t/aur.py setup /tmp/s.py; }
-mkdir -p /srv/own; own() { python3 -I /t/repo.py make /srv/own "$@"; }; own o-first 1-1 0; setsid python3 -I /t/repo.py serve /srv/own 8089 > /dev/null 2>&1 &
-sleep .5; P=/tmp/plan; there() { pacman -Q "$@" 2>/dev/null | xargs; }
-is() { n=$((n + 1)); if [ "$2" = "$3" ]; then echo "ok    $1"; else bad=$((bad + 1)); echo "WRONG $1: $2 for $3"; fi; }
+own o-first 1-1 0
+P=/tmp/plan
 split() { echo "\"pkgbase=z-split\npkgname=($2)\npkgver=$1\npkgrel=1\narch=(any)\nlicense=(MIT)\n$(for i in $2; do printf '%s' "package_$i() { $([ "$i:$1" != z-split:2 ] || echo "conflicts=(z-split-old);") install -Dm644 /dev/null \\\"\$pkgdir/usr/share/$i\\\"; }\\n"; done)\""; }
 aur <<P
 for n in ('z-was', 'z-a', 'z-b', 'z-c', 'z-d'): add(n, p(n))

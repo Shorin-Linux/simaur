@@ -1,9 +1,7 @@
 # Whether what's shown is what's done: leaving some out of a plan, those that can't be, and an AUR that's out of order.
 . /t/lib.sh; apart; start "$WITH"; I="simaur install --yes"; [ -z "${USER_:-}" ] || AS="bash /t/as_u.sh"
-R="exec(open('/t/recipes.py').read().split('\n')[1])"; aur() { { echo "$R"; cat; } > /tmp/s.py; python3 -I /t/aur.py setup /tmp/s.py; }
-mkdir -p /srv/own; own() { python3 -I /t/repo.py make /srv/own "$@"; }; own o-first 1-1 0; setsid python3 -I /t/repo.py serve /srv/own 8089 > /dev/null 2>&1 &
-sleep .5; P=/tmp/plan; id() { python3 -I -c 'import json; print(json.load(open("/tmp/plan/plan.json"))["id"])'; }; there() { pacman -Q "$@" 2>/dev/null | xargs; }
-is() { n=$((n + 1)); if [ "$2" = "$3" ]; then echo "ok    $1"; else bad=$((bad + 1)); echo "WRONG $1: $2 for $3"; fi; }
+own o-first 1-1 0
+P=/tmp/plan; id() { python3 -I -c 'import json; print(json.load(open("/tmp/plan/plan.json"))["id"])'; }
 echo "--- some of a plan"
 aur <<'P'
 add('z-cron', p('z-cron', more='depends=(o-cron)')); add('z-other', p('z-other')); add('z-own', p('z-own', more='depends=(o-dep)')); add('z-tool', p('z-tool', more='makedepends=(o-dep o-more)'))

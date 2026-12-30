@@ -14,7 +14,7 @@ use crate::notes::is_newer;
 use crate::pacman::{self, Local, clean, is_against, is_need, noted};
 use crate::process::{Room, at, command};
 use crate::recipe::{self, Ask, Found, Recipe, is_behind, is_commit};
-use crate::root::{Action, Reason};
+use crate::root::{self, Action, Reason};
 use crate::vaur::Verdict;
 use crate::versions::{fits, wish};
 use crate::{Fail, Options, fresh};
@@ -54,7 +54,7 @@ pub struct Offer { /** `aur` for the AUR. */ pub repo: String, pub name: String,
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Plan {
     /** All that was asked for. */ pub names: Vec<String>,
-    /** Those of them there's nothing to install for. */ pub current: Vec<Item>, /** Of these, those that are only there for others so far. They're marked as the user's own. */ pub mark: Vec<Item>,
+    /** Those of them there's nothing to install for. */ pub current: Vec<Item>, /** Of these, those that are only there for others so far. They're marked as the user's own. With `asdeps` it's those that would go once nobody builds with them any more, and that stay now. */ pub mark: Vec<Item>,
     pub repository: Vec<Package>, /** Each before those that need it. */ pub aur: Vec<Part>, pub remove: Vec<Gone>,
     /** VAUR was to be asked. Otherwise there's no verdict about any of it. */ pub vaur: bool,
     /** It's built in a sandbox. Then nothing from the AUR that's only for building is installed. */ pub sandbox: bool,
@@ -309,7 +309,8 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     let remove: Vec<Gone> = gone.into_iter().map(|(l, by)| { let own = new.iter().find(|n| is_against(n, &l) && takes(&n.name, &l)); Gone { automatic: own.is_some(), by: own.map_or(by, |n| n.name.clone()), name: l.name, version: l.version } }).collect();
     if ask.o.keeps && let Some(why) = unasked(&remove) { let Fail::Removes { by, .. } = &why else { return Err(why.into()) }; let by = by.clone(); return Err(blame(why, &[&by])); }
     p.remove = remove;
-    if !p.asdeps { p.mark = p.current.iter().filter(|c| l.iter().any(|l| l.name == c.name && pacman::is_for_others(l))).cloned().collect(); }
+    let borrowed = if p.asdeps { root::borrowed() } else { HashMap::new() };
+    if !w.renew { p.mark = p.current.iter().filter(|c| l.iter().any(|l| l.name == c.name && pacman::is_for_others(l)) && (!p.asdeps || borrowed.contains_key(&c.name))).cloned().collect(); }
     Ok(p)
 }
 /// Which of these can't go without somebody having said so.
@@ -358,8 +359,8 @@ fn fetch(parts: &mut Vec<Part>, v: &[Found], ask: &Ask) -> Result<bool, (Fail, S
 impl Plan {
     /// Whether all of it is there already.
     pub fn is_done(&self) -> bool {
-        let l = pacman::locals();
-        let has = |n: &str| l.iter().find(|l| l.name == n && (self.asdeps || !pacman::is_for_others(l)));
+        let (l, borrowed) = (pacman::locals(), root::borrowed());
+        let has = |n: &str| l.iter().find(|l| l.name == n && (!pacman::is_for_others(l) || self.asdeps && !borrowed.contains_key(n)));
         self.mark.iter().all(|m| has(&m.name).is_some()) && self.repository.iter().filter(|p| p.why == For::Asked).all(|p| has(&p.item.name).is_some())
             && self.aur.iter().all(|p| p.packages.iter().filter(|n| n.1 == For::Asked).all(|n| has(&n.0).is_some_and(|l| !self.rebuild && !p.recipe.is_moving() && !is_behind(&l.version, &p.recipe.info.version))))
     }
@@ -395,7 +396,7 @@ impl Plan {
     fn reason(&self, w: For) -> Reason { match w { For::Asked if self.asdeps => Reason::Other, For::Asked => Reason::Own, _ => Reason::Aside } }
     /// What has to be run as root before anything is built, if there's something: installs what's from pacman's repositories, and marks what's there already.
     pub fn before(&self) -> Option<Action<'_>> {
-        let a = Action { mark: self.mark.clone(), want: self.repository.iter().map(|p| (p.item.clone(), self.reason(p.why))).collect(), files: vec![], plan: self.repository.iter().map(|p| p.item.clone()).collect(), gone: self.remove.clone() };
+        let a = Action { mark: self.mark.iter().map(|m| (m.clone(), self.reason(For::Asked))).collect(), want: self.repository.iter().map(|p| (p.item.clone(), self.reason(p.why))).collect(), files: vec![], plan: self.repository.iter().map(|p| p.item.clone()).collect(), gone: self.remove.clone() };
         (!a.want.is_empty() || !a.mark.is_empty()).then_some(a)
     }
     /// What has to be run as root once the packages of this part are built. That's nothing if it has none that stay, if they're there already, or if they can't be there before a later part is.
