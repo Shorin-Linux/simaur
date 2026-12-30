@@ -35,7 +35,7 @@ pub use json::Json;
 pub use notes::Note;
 pub use pacman::{Local, clean, locals};
 pub use plan::{Choice, For, Gone, MANY, Offer, Package, Part, Plan};
-pub use process::{Plain, Room};
+pub use process::{Plain, Room, sweep};
 pub use recipe::{File, Recipe, is_address, recipes};
 pub use root::{Action, Reason, Root, Told, serve};
 pub use vaur::Verdict;

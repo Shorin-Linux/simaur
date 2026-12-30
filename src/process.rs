@@ -170,7 +170,7 @@ impl Room {
 }
 impl Drop for Room { fn drop(&mut self) { remove(&self.path); } }
 fn hold(p: &Path) -> Option<File> { File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(p).ok().filter(|f| f.try_lock().is_ok()) }
-/// Removes those whose programs were killed. Whether there were any.
+/// Removes the workrooms in the cache whose programs were killed, which happens by itself as soon as a new one is needed. Whether there were any.
 pub fn sweep(cache: &Path) -> bool {
     let mut any = false;
     for e in fs::read_dir(cache).into_iter().flatten().flatten() { if e.file_name().to_string_lossy().starts_with(ROOM) && let Some(_held) = hold(&e.path()) { remove(&e.path()); any = true; } }
