@@ -1,0 +1,17 @@
+# The tests that need a whole system, which they turn upside down: only for a disposable root or a machine of its own, as root, with this folder at /t and the command in /usr/bin. SIMAUR_BOX=1 says that it's one. Each script but the helpers is a test, and WITH="bubblewrap" has it build in a sandbox.
+#
+# For tests with an AUR of our own. t <name> <code> <command…>: whether it ends like that, and leaves nothing behind that wasn't there. HAS="a b", NOT="c": what's to be installed afterwards and what not. SAYS, NEVER: what its words have to have or not.
+[ "${SIMAUR_BOX:-}" = 1 ] || { echo "Only for a disposable system. SIMAUR_BOX=1 says that this is one." >&2; exit 2; }
+export LANG=${LANG:-C.UTF-8}; bad=0; n=0
+start() { [ -z "${1:-}" ] || pacman -S --noconfirm --needed $1 > /dev/null 2>&1; python3 -I /t/aur.py setup /t/recipes.py; setsid python3 -I /t/aur.py serve > /tmp/serve.log 2>&1 & AUR=$!; for i in $(seq 100); do curl -s https://aur.archlinux.org/ -o /dev/null && break; sleep .1; done; cp /etc/passwd /tmp/passwd; rm -f /tmp/evil-ran; }
+state() { ls -A /var/cache/simaur /home/*/.cache/simaur /run/simaur.lock /var/lib/pacman/db.lck 2>/dev/null | grep -v "^log$\|:$\|^$" | grep -v "^${KEEPS:-nothing}"; cmp /etc/passwd /tmp/passwd; ls /etc/sudoers.d | grep -v "wheel\|zz"; ps -eo pid,user,args | grep -E "f-slow-left|makepkg|as-root|bwrap --unsh.*--disable-userns" | grep -v "grep\|--cap-add ALL"; mount | grep "/etc/passwd"; ls -d /evil /root-was-here /tmp/evil-ran 2>/dev/null; }
+check() { local name=$1 want=$2 c=$3 out=$4 p why=""
+  [ "$c" = "$want" ] || why+=" code $c for $want;"
+  for p in ${HAS:-}; do pacman -Q $p > /dev/null 2>&1 || why+=" no $p;"; done; for p in ${NOT:-}; do ! pacman -Q $p > /dev/null 2>&1 || why+=" still $p;"; done
+  [ -z "${SAYS:-}" ] || grep -qE -- "$SAYS" <<< "$out" || why+=" doesn't say $SAYS;"; [ -z "${NEVER:-}" ] || ! grep -qE -- "$NEVER" <<< "$out" || why+=" says $NEVER;"
+  local s; s=$(state); [ -z "$s" ] || why+=" left: $s;"
+  n=$((n + 1)); if [ -z "$why" ]; then echo "ok    $name"; else bad=$((bad + 1)); echo "WRONG $name:$why"; echo "$out" | sed 's/^/      | /' | tail -${LINES_:-25}; fi; }
+t() { local name=$1 want=$2 out c; shift 2; out=$(${AS:-} "$@" 2>&1 < /dev/null); c=$?; check "$name" "$want" "$c" "$out"; [ -z "${SHOW:-}" ] || echo "$out"; }
+over() { echo "$n done, $bad wrong"; }
+as_u() { bash /t/as_u.sh "$@"; }
+drop() { pacman -Rns --noconfirm "$@" > /dev/null 2>&1; }
