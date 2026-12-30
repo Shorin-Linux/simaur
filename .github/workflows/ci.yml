@@ -35,6 +35,8 @@ jobs:
           sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           pacman -Syu --noconfirm --needed git rust bubblewrap
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # makepkg 不能以 root 身份运行，所以测试由普通用户运行。
       - name: 创建普通用户
         run: useradd -m tester && chown -R tester .
