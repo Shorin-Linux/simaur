@@ -64,6 +64,8 @@ pub fn odd(name: &str, o: &Odd) -> String {
     }
 }
 fn size(n: u64) -> String { let mut v = n as f64; for u in ["B", "KiB", "MiB"] { if v < 1024.0 { return if u == "B" { format!("{n} B") } else { format!("{v:.1} {u}") }; } v /= 1024.0; } format!("{v:.1} GiB") }
+/// In brackets, if there's anything to say.
+fn aside(v: &[String]) -> String { let v: Vec<&str> = v.iter().map(String::as_str).filter(|s| !s.is_empty()).collect(); if v.is_empty() { String::new() } else { tr!("（{}）", " ({})", v.join(&tr!("，", ", "))) } }
 fn verdict(v: &Verdict) -> String {
     match v { Verdict::Safe => tr!("VAUR 判定为安全", "rated safe by VAUR"), Verdict::Unsafe { danger, .. } => tr!("VAUR 判定为不安全，危险等级 {danger}/10", "rated unsafe by VAUR, danger {danger}/10"), Verdict::New => tr!("VAUR 尚未审查", "not reviewed by VAUR"), Verdict::Unknown => tr!("无法查询 VAUR 的判定", "VAUR's rating unavailable") }
 }
@@ -79,10 +81,10 @@ pub fn plan(p: &Plan, colour: bool) -> String {
     if !p.aur.is_empty() {
         s += &tr!("AUR 软件包：\n", "AUR packages:\n");
         for (n, a) in p.aur.iter().enumerate() {
-            let what = if a.packages.iter().any(|q| q.1 == For::Asked) { String::new() } else if a.packages.iter().any(|q| q.1 == For::Needed) { tr!("依赖，", "dependency, ") } else { tr!("构建依赖，", "build dependency, ") };
+            let what = if a.packages.iter().any(|q| q.1 == For::Asked) { String::new() } else if a.packages.iter().any(|q| q.1 == For::Needed) { tr!("依赖", "dependency") } else { tr!("构建依赖", "build dependency") };
             let names = a.packages.iter().map(|q| q.0.as_str()).collect::<Vec<_>>().join(" ");
             let version = if a.recipe.is_moving() { tr!("最新提交", "latest commit") } else { a.recipe.info.version.clone() };
-            s += &tr!("  {}. {names} {version}（{what}{}）\n", "  {}. {names} {version} ({what}{})\n", n + 1, verdict(&a.recipe.verdict));
+            s += &format!("  {}. {names} {version}{}\n", n + 1, aside(&[what, if p.vaur { verdict(&a.recipe.verdict) } else { String::new() }]));
             if let Some(w) = why(&a.recipe.verdict) { s += &format!("     {w}\n"); }
         }
     }
@@ -100,10 +102,11 @@ pub fn plan(p: &Plan, colour: bool) -> String {
 }
 pub fn updates(u: &Updates, colour: bool) -> String {
     let mut s = title(&tr!("可更新的 AUR 软件包", "AUR updates"), colour) + "\n";
+    let vaur = u.vaur;
     for (n, u) in u.list.iter().enumerate() {
         let new = if u.moving { tr!("最新提交", "latest commit") } else { u.new.clone() };
-        let held = if u.ignored { tr!("已在 pacman.conf 中忽略，", "ignored in pacman.conf, ") } else { String::new() };
-        s += &tr!("  {}. {} {} -> {new}（{held}{}）\n", "  {}. {} {} -> {new} ({held}{})\n", n + 1, u.name, u.old, verdict(&u.verdict));
+        let held = if u.ignored { tr!("已在 pacman.conf 中忽略", "ignored in pacman.conf") } else { String::new() };
+        s += &format!("  {}. {} {} -> {new}{}\n", n + 1, u.name, u.old, aside(&[held, if vaur { verdict(&u.verdict) } else { String::new() }]));
         if let Some(w) = why(&u.verdict) { s += &format!("     {w}\n"); }
     }
     s

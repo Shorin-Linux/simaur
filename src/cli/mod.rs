@@ -77,6 +77,8 @@ impl Run {
         let user = if root { Some(User::new(a.user.as_deref()).map_err(|e| { wrong(&e); Over(1) })?) } else { None };
         let mut o = Options::new(user.as_ref().and_then(|u| Some(u.room.as_ref()?.path().to_owned())).unwrap_or(cache));
         (o.asdeps, o.partial, o.history, o.prefer) = (a.asdeps, a.partial, a.history, a.prefer.clone());
+        o.vaur = !a.no_vaur;
+        if let Some(u) = &a.aur { o.aur = u.clone(); }
         Ok(Run { a, o, user, me, log })
     }
     fn go(&mut self) -> Result<(), Over> {
@@ -147,6 +149,7 @@ impl Run {
     fn warn_about(&self, p: &Plan) {
         if !p.aur.is_empty() && !p.sandbox { warn(&tr!("沙盒不可用，AUR 软件包将在沙盒外构建。", "no sandbox available. AUR packages are built outside of one.")); }
         if !p.unchecked.is_empty() { warn(&words::unchecked(p)); }
+        if !p.vaur { return; }
         let none: Vec<&str> = p.aur.iter().filter(|a| a.recipe.verdict == Verdict::Unknown).map(|a| a.packages[0].0.as_str()).collect();
         if !none.is_empty() { warn(&tr!("未能取得 VAUR 对以下软件包的判定：{}", "couldn't get VAUR's rating of: {}", none.join(" "))); }
     }

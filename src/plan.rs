@@ -55,6 +55,7 @@ pub struct Plan {
     /** All that was asked for. */ pub names: Vec<String>,
     /** Those of them there's nothing to install for. */ pub current: Vec<Item>, /** Of these, those that are only there for others so far. They're marked as the user's own. */ pub mark: Vec<Item>,
     pub repository: Vec<Package>, /** Each before those that need it. */ pub aur: Vec<Part>, pub remove: Vec<Gone>,
+    /** VAUR was to be asked. Otherwise there's no verdict about any of it. */ pub vaur: bool,
     /** It's built in a sandbox. Then nothing from the AUR that's only for building is installed. */ pub sandbox: bool,
     /** Those that were asked for as well and can't be installed, each with the reason. They're in none of the lists above. */ pub left: Vec<(String, Fail)>,
     /** Those of the installed ones of which nobody could say whether there's a newer one. */ pub unchecked: Vec<String>,
@@ -144,7 +145,7 @@ impl From<std::io::Error> for No { fn from(e: std::io::Error) -> Self { Fail::fr
 struct Wish<'a> { names: &'a [String], renew: bool, asdeps: bool, partial: bool }
 pub fn make(names: &[String], renew: bool, o: &Options, stop: &AtomicBool) -> Result<Plan, Fail> {
     let room = Room::new(&o.cache)?;
-    planned(Wish { names, renew, asdeps: o.asdeps || renew, partial: o.partial || renew }, &Ask::new(o, &room, stop))
+    planned(Wish { names, renew, asdeps: o.asdeps || renew, partial: o.partial || renew }, &Ask::new(o, &room, stop)?)
 }
 fn planned(w: Wish, ask: &Ask) -> Result<Plan, Fail> {
     let (mut names, mut left): (Vec<String>, Vec<(String, Fail)>) = (vec![], vec![]);
@@ -164,7 +165,7 @@ fn planned(w: Wish, ask: &Ask) -> Result<Plan, Fail> {
 }
 fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     let l = pacman::locals();
-    let mut p = Plan { names: own.to_vec(), sandbox: ask.o.sandbox, asdeps: w.asdeps, ..Default::default() };
+    let mut p = Plan { names: own.to_vec(), vaur: ask.o.vaur, sandbox: ask.o.sandbox, asdeps: w.asdeps, ..Default::default() };
     let (mut far, mut asked, mut targets, mut missing): (Vec<Found>, Vec<String>, Vec<String>, Vec<String>) = (vec![], vec![], vec![], own.iter().filter(|n| !is_name(n)).cloned().collect());
     let some = pacman::serve(&own.iter().filter(|n| is_name(n)).cloned().collect::<Vec<_>>())?.0;
     let there = pacman::there(&some)?;
@@ -334,7 +335,7 @@ impl Plan {
         let asked: Vec<String> = self.aur.iter().flat_map(|p| &p.packages).filter(|n| n.1 == For::Asked).map(|n| n.0.clone()).collect();
         let go = lead(&self.aur, &asked, bases);
         let names: Vec<String> = self.names.iter().filter(|n| !go.contains(n)).cloned().collect();
-        let (room, o) = (Room::new(&o.cache)?, Options { sandbox: self.sandbox, ..o.clone() });
+        let (room, o) = (Room::new(&o.cache)?, Options { vaur: self.vaur, sandbox: self.sandbox, ..o.clone() });
         let p = planned(Wish { names: &names, renew: true, asdeps: self.asdeps, partial: false }, &Ask::alone(&o, &room, stop, self.aur.iter().map(|p| &p.recipe)))?;
         let choices = self.choices.iter().filter(|c| p.repository.iter().any(|q| q.item.name == c.from[0].name) || p.aur.iter().any(|a| a.packages.iter().any(|q| q.0 == c.from[0].name))).cloned().collect();
         Ok(Plan { left: self.left.clone(), unchecked: self.unchecked.clone(), choices, ..p })
@@ -372,7 +373,7 @@ impl Plan {
         let of = |i: &Item| [("name", (&i.name).into()), ("version", (&i.version).into())];
         let own = |v: &[String]| Json::List(v.iter().map(Json::from).collect());
         [
-            ("format", FORMAT.into()), ("sandbox", self.sandbox.into()), ("asdeps", self.asdeps.into()), ("names", own(&self.names)), ("current", self.current.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()), ("mark", self.mark.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()),
+            ("format", FORMAT.into()), ("vaur", self.vaur.into()), ("sandbox", self.sandbox.into()), ("asdeps", self.asdeps.into()), ("names", own(&self.names)), ("current", self.current.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()), ("mark", self.mark.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()),
             ("repository", self.repository.iter().map(|p| { let [n, v] = of(&p.item); [("repo", (&p.item.repo).into()), n, v, ("size", p.size.into()), ("for", p.why.name().into())].into() }).collect::<Vec<_>>().into()),
             ("aur", self.aur.iter().map(|p| {
                 let r = &p.recipe;
@@ -426,7 +427,7 @@ impl Plan {
         let item = |j: &Json, repo: &str| Item::read(&format!("{repo} {} {}", j.text("name")?, j.text("version")?));
         if j.number("format") != Some(FORMAT as f64) { return None; }
         Some(Plan {
-            sandbox: j.is("sandbox"), asdeps: j.is("asdeps"),
+            vaur: j.is("vaur"), sandbox: j.is("sandbox"), asdeps: j.is("asdeps"),
             mark: j.list("mark").iter().map(|c| item(c, "local")).collect::<Option<_>>()?,
             names: j.list("names").iter().map(|n| if let Json::Text(n) = n { is_name(n).then(|| n.clone()) } else { None }).collect::<Option<_>>()?,
             current: j.list("current").iter().map(|c| item(c, "local")).collect::<Option<_>>()?,
@@ -506,7 +507,7 @@ pub mod tests {
         two.recipe.verdict = Verdict::Unsafe { danger: 8, why: "it \"does\"\nthings".into() };
         two.recipe.files.push(recipe::File { path: "keys/pgp/a.asc".into(), bytes: vec![0, 255], runs: true });
         two.recipe.files.sort_by(|a, b| a.path.cmp(&b.path));
-        Plan { names: vec!["two".into(), "gtk3".into()], current: vec![item("local", "gtk3")], mark: vec![item("local", "gtk3")], left: vec![], unchecked: vec![], choices: vec![], asdeps: false, repository: vec![Package { item: item("extra", "lib"), size: 7, why: For::Needed }, Package { item: item("core", "gcc"), size: 9, why: For::Build }], aur: vec![part("tool", ""), two], remove: vec![Gone { name: "old".into(), version: "0-1".into(), by: "two".into() }], sandbox: true }
+        Plan { vaur: true, names: vec!["two".into(), "gtk3".into()], current: vec![item("local", "gtk3")], mark: vec![item("local", "gtk3")], left: vec![], unchecked: vec![], choices: vec![], asdeps: false, repository: vec![Package { item: item("extra", "lib"), size: 7, why: For::Needed }, Package { item: item("core", "gcc"), size: 9, why: For::Build }], aur: vec![part("tool", ""), two], remove: vec![Gone { name: "old".into(), version: "0-1".into(), by: "two".into() }], sandbox: true }
     }
     #[test]
     fn it_comes_back_as_it_was() {

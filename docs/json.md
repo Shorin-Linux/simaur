@@ -14,6 +14,7 @@
 {
   "format": 1,
   "id": "bdb849ee7d4e19dd517174fc961a8961f8730c9d2e002dd7cae391a06b03ff71",
+  "vaur": true,
   "download": 345372,
   "sandbox": true,
   "asdeps": false,
@@ -56,6 +57,7 @@
 | 字段 | 含义 |
 |---|---|
 | `id` | 安装计划和全部构建文件的校验值，可以传给 `simaur install --from 目录 --id` |
+| `vaur` | 是否查询 VAUR 的判定。使用 `--no-vaur` 时为 `false`，这时 `verdict` 都是 `unknown` |
 | `download` | 需要从软件库下载的字节数 |
 | `sandbox` | 是否在沙盒中构建 |
 | `asdeps` | 请求安装的软件包是否标记为依赖。更新时也是 `true`，已安装的软件包保留原来的标记 |
@@ -118,6 +120,7 @@
 ```json
 {
   "format": 1,
+  "vaur": true,
   "updates": [
     { "name": "yay-bin", "old": "13.0.0-1", "new": "13.1.0-1", "moving": false, "ignored": false, "verdict": "safe", "danger": 0, "reason": "" }
   ],
@@ -125,6 +128,7 @@
 }
 ```
 
+- `vaur` 与安装计划中的含义相同。
 - `moving` 为 `true` 时，上游有新的提交，`new` 是构建文件中的版本，可能与 `old` 相同。
 - `ignored` 表示软件包在 `pacman.conf` 的 `IgnorePkg` 中，`simaur update` 不会更新它。
 - `missing` 是已安装、但是软件库和 AUR 中都没有的软件包。

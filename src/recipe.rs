@@ -92,6 +92,8 @@ pub fn read(d: &Path) -> Option<Vec<File>> {
     Some(v)
 }
 
+/// Whether an AUR can be there, which is only asked over https.
+pub fn is_address(s: &str) -> bool { s.strip_prefix("https://").is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && !s.ends_with('/') && s.len() < 1000 && s.bytes().all(|b| b.is_ascii_graphic() && !b"\"'<>\\^`{|}?#@".contains(&b)) }
 /// Where a package's recipe is, and what's known about it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found { pub name: String, pub base: String, pub version: String, pub provides: Vec<String>, pub votes: u64, pub verdict: Verdict, /** VAUR's, and the state that was looked at. */ pub commit: Option<String>, /** The AUR's whole answer. */ pub about: Option<Json> }
@@ -127,7 +129,7 @@ pub struct Known { pub moved: HashMap<String, bool>, names: HashMap<String, Both
 /// Who asks, and where. Nothing is asked for twice.
 pub struct Ask<'a> { pub o: &'a Options, pub room: &'a Room, pub stop: &'a AtomicBool, known: Mutex<Known>, /** Nobody is asked, and there's no more than what's known. */ alone: bool }
 impl<'a> Ask<'a> {
-    pub fn new(o: &'a Options, room: &'a Room, stop: &'a AtomicBool) -> Self { Ask { o, room, stop, known: Mutex::default(), alone: false } }
+    pub fn new(o: &'a Options, room: &'a Room, stop: &'a AtomicBool) -> Result<Self, Fail> { if is_address(&o.aur) { Ok(Ask { o, room, stop, known: Mutex::default(), alone: false }) } else { Err(Fail::Server(o.aur.clone())) } }
     /// With only these recipes.
     pub fn alone<'r>(o: &'a Options, room: &'a Room, stop: &'a AtomicBool, v: impl Iterator<Item = &'r Recipe>) -> Self {
         let mut k = Known::default();
@@ -149,7 +151,7 @@ impl<'a> Ask<'a> {
             match k.names.get(name).and_then(|b| b.pick(need)) {
                 Some(f) => { out.insert(name.clone(), f); }
                 // Without the AUR it can't be told whether there's one.
-                None => if let Some(m) = miss && new.contains(&name.as_str()) { return Err(self.missed(m, AUR)); }
+                None => if let Some(m) = miss && new.contains(&name.as_str()) { return Err(self.missed(m, &self.o.aur)); }
             }
         }
         Ok(out)
@@ -157,7 +159,7 @@ impl<'a> Ask<'a> {
     /// Asks both about these. What went wrong with the AUR comes back.
     fn ask(&self, v: &[&str]) -> Option<Miss> {
         if v.is_empty() { return None; }
-        let urls: Vec<String> = v.chunks(NAMES).map(|c| format!("{AUR}/rpc/v5/info?{}", c.iter().map(|n| format!("arg[]={}", escape(n))).collect::<Vec<_>>().join("&"))).collect();
+        let urls: Vec<String> = v.chunks(NAMES).map(|c| format!("{}/rpc/v5/info?{}", self.o.aur, c.iter().map(|n| format!("arg[]={}", escape(n))).collect::<Vec<_>>().join("&"))).collect();
         let (off, p) = (AtomicBool::new(false), &self.o.patience);
         let (aur, vaur) = std::thread::scope(|s| {
             let vaur = (self.o.vaur && p.asks()).then(|| s.spawn(|| web::get(&v.iter().map(|n| format!("{VAUR}/api/packages/{}", escape(n))).collect::<Vec<_>>(), self.room, &off)));
@@ -189,8 +191,8 @@ impl<'a> Ask<'a> {
         let mut out: Vec<Vec<Found>> = deps.iter().map(|d| by.get(wish(d).0).cloned().into_iter().collect()).collect();
         let rest: Vec<usize> = (0..deps.len()).filter(|n| out[*n].is_empty()).collect();
         let new: Vec<&str> = { let k = self.known(); rest.iter().map(|n| wish(&deps[*n]).0).filter(|n| !self.alone && !k.provide.contains_key(*n)).collect() };
-        let answers = web::get(&new.iter().map(|n| format!("{AUR}/rpc/v5/search/{}?by=provides", escape(n))).collect::<Vec<_>>(), self.room, self.stop);
-        for (n, a) in new.into_iter().zip(answers) { let b = a.map_err(|m| self.missed(m, AUR))?; self.known().provide.insert(n.into(), b); }
+        let answers = web::get(&new.iter().map(|n| format!("{}/rpc/v5/search/{}?by=provides", self.o.aur, escape(n))).collect::<Vec<_>>(), self.room, self.stop);
+        for (n, a) in new.into_iter().zip(answers) { let b = a.map_err(|m| self.missed(m, &self.o.aur))?; self.known().provide.insert(n.into(), b); }
         for n in rest {
             let names = { let k = self.known(); if self.alone { let mut v: Vec<String> = k.names.keys().cloned().collect(); v.sort(); v } else { k.provide.get(wish(&deps[n]).0).map(|b| providers(b, &self.o.prefer)).unwrap_or_default() } };
             let mut found = self.look(&names.iter().map(|p| (p.clone(), deps[n].clone())).collect::<Vec<_>>())?;
@@ -219,13 +221,18 @@ impl<'a> Ask<'a> {
         let d = room.path();
         // Nothing of git's own settings counts, no hook runs, and nothing is unpacked.
         if !git(d, &["init", "-q", "--bare", "--template=", "r.git"]).status()?.success() { return Err(Fail::Other("git init".into())); }
-        let url = format!("{}/{}.git", if f.commit.is_some() { VAUR } else { AUR }, f.base);
-        let mut c = git(&d.join("r.git"), &["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=256", "-c", if f.commit.is_some() { "http.lowSpeedTime=5" } else { "http.lowSpeedTime=30" }, "-c", "http.userAgent=simaur", "-c", "credential.helper=", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance"]);
+        let url = format!("{}/{}.git", if f.commit.is_some() { VAUR } else { &self.o.aur }, f.base);
+        let fetch = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=256", "-c", if f.commit.is_some() { "http.lowSpeedTime=5" } else { "http.lowSpeedTime=30" }, "-c", "http.userAgent=simaur", "-c", "credential.helper=", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance"];
+        let once = |how: &[&str]| -> std::io::Result<Option<String>> {
+            let mut out = vec![];
+            let ok = run(git(&d.join("r.git"), &fetch).args(how).args(["--", &url, "HEAD:refs/heads/simaur"]), stop, Some(LONG), true, &mut |b| if out.len() < LARGE { out.extend_from_slice(b) })?;
+            Ok((!ok).then(|| String::from_utf8_lossy(&out).into_owned()))
+        };
         // VAUR can't do that, and the state that was looked at may not be the last one.
-        if f.commit.is_none() && !self.o.history { c.arg("--depth=1"); }
-        let mut out = vec![];
-        if !run(c.args(["--", &url, "HEAD:refs/heads/simaur"]), stop, Some(LONG), true, &mut |b| if out.len() < LARGE { out.extend_from_slice(b) })? {
-            let out = String::from_utf8_lossy(&out);
+        let mut bad = once(if f.commit.is_none() && !self.o.history { &["--depth=1"] } else { &[] })?;
+        // Nor can others that only have files.
+        if bad.as_ref().is_some_and(|b| b.contains("shallow")) { bad = once(&[])?; }
+        if let Some(out) = bad {
             return Err(if out.contains("No space left on device") || out.contains("Disk quota exceeded") { Fail::Space } else if out.contains("find remote ref") || out.contains("/' not found") { Fail::Missing(vec![f.name.clone()]) } else { self.missed(if out.contains("Could not resolve") || out.contains("Failed to connect") || out.contains("Couldn't connect") { Miss::Down } else { Miss::Server }, &url) });
         }
         let at = f.commit.as_deref().unwrap_or("refs/heads/simaur");
@@ -298,6 +305,11 @@ pub mod tests {
         let v = br#"{"results":[{"Name":"a","NumVotes":2},{"Name":"b","NumVotes":30},{"Name":"-bad","NumVotes":99},{"Name":"c","NumVotes":7}]}"#;
         assert_eq!((providers(v, &[]).join(" "), providers(v, &["a".into(), "-bad".into(), "x".into()]).join(" ")), ("b c a".into(), "a b c".into()));
         assert!(providers(b"<html>", &[]).is_empty() && is_commit(&"a1".repeat(20)) && !is_commit("HEAD") && !is_commit(&"A1".repeat(20)));
+    }
+    #[test]
+    fn where_it_can_be() {
+        assert!([AUR, "https://a.org:8443/b/c", "https://[::1]/aur"].into_iter().all(is_address));
+        for no in ["", "http://a.org", "https://", "https:///x", "https://a.org/", "https://u:p@a.org", "https://a.org/?x", "https://a.org/#x", "ftp://a", "https://a b", "/https://a", "file:///x"] { assert!(!is_address(no), "{no}"); }
     }
     #[test]
     fn what_both_say() {

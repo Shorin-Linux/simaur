@@ -111,6 +111,18 @@ simaur install --unsafe 软件包 软件包
 
 VAUR 无法访问时，你仍然可以使用 simaur。simaur 最多为 VAUR 等待约 5 秒，然后在这次运行中不再连接它，并使用 AUR 中的构建文件继续。这时安装计划会显示「无法查询 VAUR 的判定」，simaur 还会列出没有判定的软件包。使用 `--yes` 时，这些软件包也会安装。
 
+如果你不希望使用 VAUR，请使用 `--no-vaur`。simaur 这时不连接 VAUR，全部构建文件都从 AUR 下载，也不会拒绝任何软件包。
+
+## 使用其他 AUR 服务器
+
+simaur 默认使用 `https://aur.archlinux.org`。你可以使用 `--aur` 指定另一个提供相同接口的服务器，地址必须以 `https://` 开头：
+
+```bash
+simaur install --aur https://aur.example.org --no-vaur 软件包
+```
+
+VAUR 只审查官方 AUR 中的软件包。它的判定按照软件包的名称查询，因此如果另一个服务器中有同名但是内容不同的软件包，请同时使用 `--no-vaur`。
+
 ## 构建
 
 simaur 不运行 PKGBUILD 中的 `check()`，也不安装只用于测试的依赖（`checkdepends`），因为运行测试通常比构建本身更久，而且有些测试只能在发布者的环境中通过。
@@ -144,6 +156,8 @@ simaur install --yes --user shorin downgrade
 | `--asdeps` | `install`、`plan`、`fetch` | 将指定的软件包标记为依赖，已安装的软件包保留原来的标记 |
 | `-k`, `--keep-going` | `install`、`plan`、`fetch` | 跳过无法安装的软件包，继续处理其他软件包。`update` 始终如此 |
 | `--prefer 软件包` | `install`、`plan`、`fetch`、`update` | 有多个软件包提供同一个依赖时，选择这个软件包，可多次使用。没有用到时，它不起作用 |
+| `--aur 地址` | `install`、`plan`、`fetch`、`updates`、`update` | 使用这个 AUR 服务器，不能与 `--from` 一起使用 |
+| `--no-vaur` | `install`、`plan`、`fetch`、`updates`、`update` | 不使用 VAUR，不能与 `--from` 一起使用 |
 | `--unsafe 软件包` | `install`、`update` | 允许安装 VAUR 判定为不安全的软件包，可多次使用 |
 | `--sandbox` | `install`、`update`、`plan`、`fetch` | 沙盒不可用时停止 |
 | `--sudo 程序` | `install`、`update` | 用于取得 root 权限的程序，默认为 `sudo` |

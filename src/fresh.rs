@@ -9,9 +9,9 @@ use crate::json::Json;
 use crate::pacman::{self, Local, noted};
 use crate::plan::{Plan, make};
 use crate::process::{Room, run, said};
-use crate::recipe::{AUR, Ask, Found, git, is_behind, is_commit};
+use crate::recipe::{Ask, Found, git, is_behind, is_commit};
 use crate::vaur::Verdict;
-use crate::web::{self, escape};
+use crate::web::{self, Miss, escape};
 use crate::{Fail, Options, each};
 
 /// How a package is called that's made from a project's last state, and how short a commit may be in a version.
@@ -25,7 +25,7 @@ const SAID: usize = 1 << 20;
 #[derive(Clone, PartialEq, Debug)]
 pub struct Update { pub name: String, pub old: String, /** What its recipe says. */ pub new: String, /** The project it's made from has changed, and the version only shows once it's built. */ pub moving: bool, pub verdict: Verdict, /** The user holds it back in pacman's settings. */ pub ignored: bool }
 #[derive(Clone, Default, PartialEq, Debug)]
-pub struct Updates { pub list: Vec<Update>, /** Neither a repository nor the AUR has these. */ pub missing: Vec<String> }
+pub struct Updates { pub list: Vec<Update>, /** Neither a repository nor the AUR has these. */ pub missing: Vec<String>, /** VAUR was to be asked. */ pub vaur: bool }
 
 /// Looks at all that's installed and in none of pacman's repositories.
 pub fn updates(o: &Options, stop: &AtomicBool) -> Result<Updates, Fail> {
@@ -33,9 +33,9 @@ pub fn updates(o: &Options, stop: &AtomicBool) -> Result<Updates, Fail> {
     let (all, foreign, held) = (pacman::locals(), pacman::foreign(), pacman::setting("IgnorePkg"));
     // Debugging symbols come with what they're for.
     let own: Vec<&Local> = all.iter().filter(|l| foreign.contains(&l.name) && !(l.name.ends_with("-debug") && all.iter().any(|a| l.name.strip_suffix("-debug") == Some(&a.name)))).collect();
-    let ask = Ask::new(o, &room, stop);
+    let ask = Ask::new(o, &room, stop)?;
     let found = ask.look(&own.iter().map(|l| (l.name.clone(), l.name.clone())).collect::<Vec<_>>())?;
-    let mut u = Updates::default();
+    let mut u = Updates { vaur: o.vaur, ..Default::default() };
     let mut same = vec![];
     let put = |u: &mut Updates, l: &Local, f: &Found, moving| u.list.push(Update { name: l.name.clone(), old: l.version.clone(), new: f.version.clone(), moving, verdict: f.verdict.clone(), ignored: pacman::is_ignored(&held, &l.name) });
     for l in own { match found.get(&l.name) { Some(f) if is_behind(&l.version, &f.version) => put(&mut u, l, f, l.name.ends_with(GIT)), Some(f) => same.push((l, f.clone())), None => u.missing.push(l.name.clone()) } }
@@ -48,7 +48,7 @@ impl Updates {
     /// Works out all it takes to update these of them. Those that can't be are left out.
     pub fn plan(&self, names: &[String], o: &Options, stop: &AtomicBool) -> Result<Plan, Fail> { make(names, true, o, stop) }
     pub fn json(&self) -> Json {
-        [("format", 1u64.into()), ("updates", self.list.iter().map(|u| {
+        [("format", 1u64.into()), ("vaur", self.vaur.into()), ("updates", self.list.iter().map(|u| {
             let (verdict, danger, why) = match &u.verdict { Verdict::Safe => ("safe", 0, ""), Verdict::Unsafe { danger, why } => ("unsafe", *danger, why.as_str()), Verdict::New => ("new", 0, ""), Verdict::Unknown => ("unknown", 0, "") };
             [("name", (&u.name).into()), ("old", (&u.old).into()), ("new", (&u.new).into()), ("moving", u.moving.into()), ("ignored", u.ignored.into()), ("verdict", verdict.into()), ("danger", u64::from(danger).into()), ("reason", why.into())].into()
         }).collect::<Vec<_>>().into()), ("missing", self.missing.iter().map(Json::from).collect::<Vec<_>>().into())].into()
@@ -58,8 +58,12 @@ impl Updates {
 /// Whether the project each is made from has changed since. What can't be asked for is taken for the same.
 pub fn moved(v: &[(&Local, Found)], ask: &Ask) -> Vec<bool> {
     let at: Vec<usize> = { let k = ask.known(); (0..v.len()).filter(|n| v[*n].0.name.ends_with(GIT) && !k.moved.contains_key(&v[*n].0.name)).collect() };
-    let infos = web::get(&at.iter().map(|n| format!("{AUR}/cgit/aur.git/plain/.SRCINFO?h={}", escape(&v[*n].1.base))).collect::<Vec<_>>(), ask.room, ask.stop);
-    let all: Vec<(&Local, Vec<(String, String)>)> = at.iter().zip(infos).map(|(n, i)| (v[*n].0, i.ok().and_then(|b| Info::read(&String::from_utf8_lossy(&b))).map_or(vec![], |i| i.moving()))).collect();
+    let infos = web::get(&at.iter().map(|n| format!("{}/cgit/aur.git/plain/.SRCINFO?h={}", ask.o.aur, escape(&v[*n].1.base))).collect::<Vec<_>>(), ask.room, ask.stop);
+    let mut infos: Vec<Option<Info>> = infos.into_iter().map(|b| match b { Ok(b) => Info::read(&String::from_utf8_lossy(&b)), Err(Miss::Down) => Some(Info::default()), Err(_) => None }).collect();
+    // Not every AUR has such pages, but all of them have the recipes.
+    let rest: Vec<usize> = (0..at.len()).filter(|n| infos[*n].is_none()).collect();
+    for (n, r) in rest.iter().zip(ask.fetch(&rest.iter().map(|n| v[at[*n]].1.clone()).collect::<Vec<_>>())) { infos[*n] = r.ok().map(|r| r.info); }
+    let all: Vec<(&Local, Vec<(String, String)>)> = at.iter().zip(infos).map(|(n, i)| (v[*n].0, i.map_or(vec![], |i| i.moving()))).collect();
     let new = each(&all, &|(l, v)| is_new(l, v, ask).unwrap_or(false));
     let mut k = ask.known();
     for (n, new) in at.into_iter().zip(new) { k.moved.insert(v[n].0.name.clone(), new); }
