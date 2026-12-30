@@ -34,6 +34,9 @@ pub fn noted(name: &str, version: &str, what: &str) -> Option<String> {
     s.lines().skip_while(|x| x.strip_prefix('%').and_then(|x| x.strip_suffix('%')) != Some(what)).nth(1).filter(|v| !v.is_empty()).map(str::to_owned)
 }
 
+/// Whether it's only there because something else needs it, or needed it once.
+pub fn is_for_others(l: &Local) -> bool { noted(&l.name, &l.version, "REASON").as_deref() == Some("1") }
+
 /// From pacman's own words, in English.
 fn failed(out: &str) -> Fail {
     let has = |s: &str| out.contains(s);

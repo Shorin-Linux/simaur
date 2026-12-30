@@ -11,6 +11,7 @@ simaur：从 AUR 和软件库安装软件包
 选项：
   -y, --yes                    不询问，直接安装
   -q, --quiet                  将 pacman 和 makepkg 的输出写入日志
+      --asdeps                   将指定的软件包标记为依赖
       --unsafe 软件包          允许安装 VAUR 判定为不安全的软件包，可多次使用
       --sandbox                沙盒不可用时停止
       --sudo 程序              用于取得 root 权限的程序，默认为 sudo

@@ -10,7 +10,7 @@ simaur 从 AUR 安装软件。它由一个 Rust 库和一个建立在库之上�
 - **库不认识它的调用者。** 库不输出文字，错误是带类型的值，界面文字由调用者负责。
 - **构建之前不运行 PKGBUILD 中的任何内容。** 版本和依赖只从 `.SRCINFO` 读取。
 - **来自外部的内容都不可信。** 包括 AUR 的回答、构建文件、构建过程的输出和构建出的软件包。
-- **以 root 身份执行的操作只有一种。** 就是「用 pacman 安装这些软件包」。执行之前会重新核对 pacman 将要做的事，超出计划就拒绝。
+- **以 root 身份执行的操作只有一种。** 就是「用 pacman 安装这些软件包，并标记安装原因」。执行之前会重新核对 pacman 将要做的事，超出计划就拒绝。
 - **VAUR 只是补充。** VAUR 无法访问、返回无效内容或者没有响应时，全部内容改为从 AUR 取得，判定为「无法查询」。一次运行最多为它额外等待约 5 秒，失败之后不再连接它。
 - **不刷新 pacman 的数据库。** 如果安装会使已安装的软件包单独升级，就报告「需要先更新系统」。
 
@@ -44,11 +44,11 @@ for part in &plan.aur {
 
 // 由调用者决定如何取得 root 权限，另一端运行 simaur::serve()。
 let mut root = simaur::Root::start(Command::new("sudo").args(["simaur", "as-root"]))?;
-for action in plan.before() { root.run(&action, &stop, &mut |_| {})?; }
+if let Some(action) = plan.before() { root.run(&action, &stop, &mut |_| {})?; }
 let mut built = vec![];
 for n in 0..plan.aur.len() {
     plan.build(n, &mut built, &options, &stop, &mut |output| {})?;
-    for action in plan.after(n, &built) { root.run(&action, &stop, &mut |_| {})?; }
+    if let Some(action) = plan.after(n, &built) { root.run(&action, &stop, &mut |_| {})?; }
 }
 root.end();
 ```
@@ -56,7 +56,7 @@ root.end();
 - `Options`：缓存目录，是否使用 VAUR，是否使用沙盒。`Options::new` 会检查沙盒是否可用。
 - `Plan`：`names`（请求的名称）、`current`（已安装且无需更新）、`repository`（软件库中的软件包）、`aur`（按构建顺序排列的构建文件和软件包）、`remove`（因冲突而移除）。每个软件包都标明用途：`Asked`（请求安装）、`Needed`（运行时依赖）、`Build`（仅用于构建）。
 - `Plan::save`、`Plan::load`：把计划和构建文件写入目录，以及重新读取。`Plan::id` 是全部内容的校验值，任何一个字节不同，校验值就不同。
-- `Action`：一次 pacman 安装，包含软件包、允许安装的全部内容、允许移除的软件包。自带 root 程序的调用者可以自己执行它，不使用 `Root`。
+- `Action`：一次 pacman 安装，包含软件包和安装原因、允许安装的全部内容、允许移除的软件包。必须同时安装的软件包在同一个 `Action` 中，例如互相依赖或者以精确版本互相绑定的软件包。自带 root 程序的调用者可以自己执行它，不使用 `Root`。
 - `updates`：已安装的 AUR 软件包中有新版本的部分，包括 `-git` 软件包。
 - `Fail`：出错的原因，例如 `Missing`、`Conflict`、`Outdated`、`Offline`、`Build`。
 
@@ -68,7 +68,7 @@ root.end();
 
 ## root 权限
 
-`simaur as-root` 是以 root 身份运行的部分。它从标准输入读取 `Action`，软件包文件的内容也从标准输入传入，因此不接受任何路径。安装之前，它把 pacman 的计划和 `Action` 比较，并核对文件的 SHA-256。只为构建而安装的软件包记录在 `/var/cache/simaur/tools`，在标准输入关闭时移除；如果中途断电，下一次运行时移除。
+`simaur as-root` 是以 root 身份运行的部分。它从标准输入读取 `Action`，软件包文件的内容也从标准输入传入，因此不接受任何路径。安装之前，它把 pacman 的计划和 `Action` 比较，并核对文件的 SHA-256。只为构建而安装的软件包记录在 `/var/cache/simaur/tools`，在标准输入关闭时移除；如果中途断电，下一次运行时移除。已安装的软件包不会从「单独指定安装」变为「依赖」；用户请求安装的软件包不会被移除，即使它原来只为构建而安装。
 
 以 root 身份启动时，`simaur` 自己会切换为普通用户，只有启动这一部分以及写入只有 root 能写入的位置时才恢复 root 身份。构建进程不能恢复 root 身份。`--user 用户` 指定使用哪个用户；没有指定时使用临时用户，临时用户只在 simaur 自己的挂载命名空间中可见，结束后不留下任何内容。
 
@@ -85,6 +85,7 @@ simaur update                     更新 AUR 软件包
 
 | 选项 | 作用 |
 |---|---|
+| `--asdeps` | 指定的软件包标记为依赖 |
 | `-y, --yes` | 不询问 |
 | `-q, --quiet` | pacman 和 makepkg 的输出写入日志 |
 | `--json` | 以 JSON 输出（`plan`、`fetch`、`updates`） |

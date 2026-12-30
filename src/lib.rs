@@ -32,7 +32,7 @@ pub use pacman::{Local, clean, locals};
 pub use plan::{For, Gone, Package, Part, Plan};
 pub use process::{Plain, Room};
 pub use recipe::{File, Recipe};
-pub use root::{Action, Root, Told, serve};
+pub use root::{Action, Reason, Root, Told, serve};
 pub use vaur::Verdict;
 pub use versions::compare;
 
@@ -42,11 +42,12 @@ pub struct Options {
     /** Where to work. Whatever is in there may be deleted at any time. */ pub cache: PathBuf,
     /** Recipes come from VAUR where that has found them harmless, and what it says about the others is told. Otherwise they all come from the AUR. */ pub vaur: bool,
     /** Builds are shut in. */ pub sandbox: bool,
+    /** What was asked for is installed for others, as if it were a dependency. What's there already stays what it was. */ pub asdeps: bool,
     pub(crate) patience: Patience,
 }
 impl Options {
     /// Shut in if that's possible here.
-    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, vaur: true, sandbox, patience: Patience::default() } }
+    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, vaur: true, sandbox, asdeps: false, patience: Patience::default() } }
 }
 
 /// Why something can't be done, or wasn't.

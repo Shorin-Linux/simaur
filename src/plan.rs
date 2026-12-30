@@ -12,7 +12,7 @@ use crate::json::Json;
 use crate::pacman::{self, Local, clean, is_against, is_need};
 use crate::process::{Room, at, command};
 use crate::recipe::{self, Ask, Found, Recipe, is_behind, is_commit};
-use crate::root::Action;
+use crate::root::{Action, Reason};
 use crate::vaur::Verdict;
 use crate::{Fail, Options, fresh};
 
@@ -45,9 +45,10 @@ pub struct Gone { pub name: String, pub version: String, pub by: String }
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Plan {
     /** All that was asked for. */ pub names: Vec<String>,
-    /** Those of them there's nothing to do for. */ pub current: Vec<Item>,
+    /** Those of them there's nothing to install for. */ pub current: Vec<Item>, /** Of these, those that are only there for others so far. They're marked as the user's own. */ pub mark: Vec<Item>,
     pub repository: Vec<Package>, /** Each before those that need it. */ pub aur: Vec<Part>, pub remove: Vec<Gone>,
     /** It's built in a sandbox. Then nothing from the AUR that's only for building is installed. */ pub sandbox: bool,
+    /** What was asked for is only there for others if it's new, and stays what it was if it isn't. Otherwise it's marked as the user's own. */ pub asdeps: bool,
 }
 
 fn serves(parts: &[Part], dep: &str) -> bool { parts.iter().any(|p| p.packages.iter().any(|n| p.recipe.info.serves(&n.0, dep))) }
@@ -66,14 +67,40 @@ fn take(parts: &mut Vec<Part>, r: Option<Recipe>, base: &str, name: &str) -> boo
         _ => false,
     }
 }
+/// Which of the others have something of that.
+fn others(v: &[Part], i: usize, needs: &[String]) -> Vec<usize> { (0..v.len()).filter(|n| *n != i && needs.iter().any(|d| serves(&v[*n..=*n], d))).collect() }
+/// Each after those it needs. Of those that need each other to run, one is built without the others, and they're installed together.
 fn in_order(mut v: Vec<Part>) -> Result<Vec<Part>, Fail> {
-    let mut out = vec![];
+    let (mut out, mut round) = (vec![], vec![]);
     while !v.is_empty() {
-        let next = (0..v.len()).find(|i| { let needs = v[*i].recipe.info.needs(&v[*i].names()); !v.iter().enumerate().any(|(n, o)| n != *i && needs.iter().any(|d| o.packages.iter().any(|p| o.recipe.info.serves(&p.0, d)))) });
-        let Some(i) = next else { return Err(Fail::Cycle(v.into_iter().map(|p| p.recipe.base).collect())) };
+        let needs: Vec<Vec<usize>> = (0..v.len()).map(|i| others(&v, i, &v[i].recipe.info.needs(&v[i].names()))).collect();
+        let all = |i: usize| { let (mut to, mut n) = (needs[i].clone(), 0); while n < to.len() { for m in &needs[to[n]] { if !to.contains(m) { to.push(*m); } } n += 1; } to };
+        let is_free = |i: &usize| needs[*i].is_empty();
+        // Whoever needs one of a round needs all of it.
+        let next = (0..v.len()).filter(|i| round.contains(&v[*i].recipe.base)).find(is_free).or_else(|| (0..v.len()).find(is_free));
+        let Some(i) = next.or_else(|| {
+            let i = (0..v.len()).find(|i| all(*i).contains(i) && others(&v, *i, &v[*i].recipe.info.tools()).is_empty())?;
+            round.extend(all(i).into_iter().filter(|n| all(*n).contains(&i)).map(|n| v[n].recipe.base.clone()));
+            Some(i)
+        }) else { return Err(Fail::Cycle((0..v.len()).filter(|i| all(*i).contains(i)).map(|i| v[i].recipe.base.clone()).collect())) };
         out.push(v.remove(i));
     }
     Ok(out)
+}
+/// Which of the new ones can be installed now: not those that need one of the later ones, or that would take from an installed one what it needs as long as there's no newer one of that.
+fn together(new: &[&Local], later: &[Local], l: &[Local]) -> Vec<bool> {
+    let mut keep = vec![true; new.len()];
+    loop {
+        let now = || new.iter().zip(&keep).filter(|k| *k.1).map(|k| *k.0);
+        let stays: Vec<&Local> = l.iter().filter(|l| !now().any(|n| n.name == l.name)).collect();
+        let is_there = |d: &str| now().any(|n| n.serves(d)) || stays.iter().any(|s| s.serves(d));
+        let comes = |d: &str| later.iter().any(|w| w.serves(d)) || new.iter().zip(&keep).any(|(n, k)| !k && n.serves(d));
+        // Those that wait for a newer one of themselves, and what they'd miss.
+        let miss: Vec<&String> = stays.iter().filter(|s| later.iter().any(|w| w.name == s.name) || new.iter().any(|n| n.name == s.name)).flat_map(|s| &s.depends).filter(|d| !is_there(d)).collect();
+        let waits = |n: &Local| n.depends.iter().any(|d| !is_there(d) && comes(d)) || l.iter().any(|o| o.name == n.name && miss.iter().any(|d| o.serves(d)));
+        let Some(i) = (0..new.len()).find(|i| keep[*i] && waits(new[*i])) else { return keep };
+        keep[i] = false;
+    }
 }
 /// Marks what stays: what was asked for, and what that needs to run.
 fn mark(v: &mut [Part], own: &[String], l: &[Local]) {
@@ -99,7 +126,7 @@ fn worked_out(names: &[String], renew: &[String], o: &Options, stop: &AtomicBool
     let l = pacman::locals();
     let mut own: Vec<String> = vec![];
     for n in names { if !own.contains(n) { own.push(n.clone()); } }
-    let mut p = Plan { names: own.clone(), sandbox: o.sandbox, ..Default::default() };
+    let mut p = Plan { names: own.clone(), sandbox: o.sandbox, asdeps: o.asdeps || !renew.is_empty(), ..Default::default() };
     let (mut far, mut asked, mut targets, mut missing): (Vec<Found>, Vec<String>, Vec<String>, Vec<String>) = (vec![], vec![], vec![], own.iter().filter(|n| !is_name(n)).map(|n| clean(n)).collect());
     let some = pacman::serve(&own.iter().filter(|n| is_name(n)).cloned().collect::<Vec<_>>())?.0;
     let there = pacman::there(&some)?;
@@ -169,6 +196,7 @@ fn worked_out(names: &[String], renew: &[String], o: &Options, stop: &AtomicBool
     let broken = pacman::broken(&new, &gone.iter().map(|g| g.0.clone()).collect::<Vec<_>>(), &l);
     if !broken.is_empty() { return Err(Fail::Breaks(broken)); }
     p.remove = gone.into_iter().map(|(l, by)| Gone { name: l.name, version: l.version, by }).collect();
+    if !p.asdeps { p.mark = p.current.iter().filter(|c| l.iter().any(|l| l.name == c.name && pacman::is_for_others(l))).cloned().collect(); }
     Ok(p)
 }
 /// Whether any of these is something new.
@@ -186,38 +214,46 @@ impl Plan {
     /// Whether all of it is there already.
     pub fn is_done(&self) -> bool {
         let l = pacman::locals();
-        let has = |n: &str| l.iter().find(|l| l.name == n);
-        self.repository.iter().filter(|p| p.why == For::Asked).all(|p| has(&p.item.name).is_some())
+        let has = |n: &str| l.iter().find(|l| l.name == n && (self.asdeps || !pacman::is_for_others(l)));
+        self.mark.iter().all(|m| has(&m.name).is_some()) && self.repository.iter().filter(|p| p.why == For::Asked).all(|p| has(&p.item.name).is_some())
             && self.aur.iter().all(|p| p.packages.iter().filter(|n| n.1 == For::Asked).all(|n| has(&n.0).is_some_and(|l| !p.recipe.is_moving() && !is_behind(&l.version, &p.recipe.info.version))))
     }
     /// How much there is to download from pacman's repositories.
     pub fn download(&self) -> u64 { self.repository.iter().map(|p| p.size).sum() }
-    /// What has to be run as root before anything is built: installs what's from pacman's repositories.
-    pub fn before(&self) -> Vec<Action<'_>> {
-        [false, true].into_iter().map(|aside| Action { aside, want: self.repository.iter().filter(|p| (p.why != For::Asked) == aside).map(|p| p.item.clone()).collect(), files: vec![], plan: self.repository.iter().map(|p| p.item.clone()).collect(), gone: self.remove.clone() }).filter(|a| !a.want.is_empty()).collect()
+    fn reason(&self, w: For) -> Reason { match w { For::Asked if self.asdeps => Reason::Other, For::Asked => Reason::Own, _ => Reason::Aside } }
+    /// What has to be run as root before anything is built, if there's something: installs what's from pacman's repositories, and marks what's there already.
+    pub fn before(&self) -> Option<Action<'_>> {
+        let a = Action { mark: self.mark.clone(), want: self.repository.iter().map(|p| (p.item.clone(), self.reason(p.why))).collect(), files: vec![], plan: self.repository.iter().map(|p| p.item.clone()).collect(), gone: self.remove.clone() };
+        (!a.want.is_empty() || !a.mark.is_empty()).then_some(a)
     }
-    /// What has to be run as root once the packages of this part are built. That's nothing if it has none that stay, or if they're there already.
-    pub fn after<'a>(&self, n: usize, built: &'a [Built]) -> Vec<Action<'a>> {
+    /// What has to be run as root once the packages of this part are built. That's nothing if it has none that stay, if they're there already, or if they can't be there before a later part is.
+    pub fn after<'a>(&self, n: usize, built: &'a [Built]) -> Option<Action<'a>> {
         let l = pacman::locals();
-        let part = &self.aur[n];
-        let mut now: Vec<&Built> = built.iter().filter(|b| b.base == part.recipe.base && (!self.sandbox || self.why(b) == For::Asked)).collect();
-        // What those need to run and was built before comes along.
+        let before = if n == 0 { vec![] } else { self.ready(n - 1, built, &l) };
+        let files: Vec<&Built> = self.ready(n, built, &l).into_iter().filter(|b| !before.iter().any(|o| std::ptr::eq(*o, *b))).collect();
+        let want: Vec<(Item, Reason)> = files.iter().map(|b| (Item { repo: "local".into(), name: b.local.name.clone(), version: b.local.version.clone() }, self.reason(self.why(b)))).collect();
+        (!files.is_empty()).then(|| Action { mark: vec![], plan: want.iter().map(|w| w.0.clone()).collect(), want, files, gone: self.remove.clone() })
+    }
+    /// Of the packages of the parts up to this one those that can be installed by then and aren't yet.
+    fn ready<'a>(&self, n: usize, built: &'a [Built], l: &[Local]) -> Vec<&'a Built> {
+        let built: Vec<&Built> = built.iter().filter(|b| self.aur[..=n].iter().any(|p| p.recipe.base == b.base)).collect();
+        let mut now: Vec<&Built> = built.iter().filter(|b| !self.sandbox || self.why(b) == For::Asked).copied().collect();
+        // What those need to run and was built as well comes along.
         let mut i = 0;
-        while i < now.len() { for b in built { if !now.iter().any(|n| std::ptr::eq(*n, b)) && now[i].local.depends.iter().any(|d| b.local.serves(d)) { now.push(b); } } i += 1; }
+        while i < now.len() { for b in &built { if !now.iter().any(|n| std::ptr::eq(*n, *b)) && now[i].local.depends.iter().any(|d| b.local.serves(d)) { now.push(b); } } i += 1; }
         // Nothing goes back to an older version.
         now.retain(|b| l.iter().find(|l| l.name == b.local.name).is_none_or(|l| is_behind(&l.version, &b.local.version)));
-        [true, false].into_iter().map(|aside| {
-            let files: Vec<&Built> = now.iter().filter(|b| (self.why(b) != For::Asked) == aside).copied().collect();
-            let want: Vec<Item> = files.iter().map(|b| Item { repo: "local".into(), name: b.local.name.clone(), version: b.local.version.clone() }).collect();
-            Action { aside, plan: want.clone(), want, files, gone: self.remove.clone() }
-        }).filter(|a| !a.files.is_empty()).collect()
+        // What isn't there yet, whether it's still to be built or couldn't be.
+        let later: Vec<Local> = self.aur.iter().flat_map(|p| p.packages.iter().filter(|q| !built.iter().any(|b| b.local.name == q.0)).map(|q| p.recipe.info.as_local(&q.0))).collect();
+        let keep = together(&now.iter().map(|b| &b.local).collect::<Vec<_>>(), &later, l);
+        now.into_iter().zip(keep).filter(|b| b.1).map(|b| b.0).collect()
     }
 
     fn list(&self) -> Json {
         let of = |i: &Item| [("name", (&i.name).into()), ("version", (&i.version).into())];
         let own = |v: &[String]| Json::List(v.iter().map(Json::from).collect());
         [
-            ("format", FORMAT.into()), ("sandbox", self.sandbox.into()), ("names", own(&self.names)), ("current", self.current.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()),
+            ("format", FORMAT.into()), ("sandbox", self.sandbox.into()), ("asdeps", self.asdeps.into()), ("names", own(&self.names)), ("current", self.current.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()), ("mark", self.mark.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()),
             ("repository", self.repository.iter().map(|p| { let [n, v] = of(&p.item); [("repo", (&p.item.repo).into()), n, v, ("size", p.size.into()), ("for", p.why.name().into())].into() }).collect::<Vec<_>>().into()),
             ("aur", self.aur.iter().map(|p| {
                 let r = &p.recipe;
@@ -255,7 +291,8 @@ impl Plan {
         let item = |j: &Json, repo: &str| Item::read(&format!("{repo} {} {}", j.text("name")?, j.text("version")?));
         if j.number("format") != Some(FORMAT as f64) { return None; }
         Some(Plan {
-            sandbox: j.is("sandbox"),
+            sandbox: j.is("sandbox"), asdeps: j.is("asdeps"),
+            mark: j.list("mark").iter().map(|c| item(c, "local")).collect::<Option<_>>()?,
             names: j.list("names").iter().map(|n| if let Json::Text(n) = n { is_name(n).then(|| n.clone()) } else { None }).collect::<Option<_>>()?,
             current: j.list("current").iter().map(|c| item(c, "local")).collect::<Option<_>>()?,
             repository: j.list("repository").iter().map(|p| Some(Package { item: item(p, p.text("repo")?)?, size: p.number("size")? as u64, why: For::read(p)? })).collect::<Option<_>>()?,
@@ -297,7 +334,10 @@ pub mod tests {
         // What it needs is there already.
         mark(&mut v, &["app".into()], &[l("lib", "2", &[], &[], &[])]);
         assert_eq!(of(&v), "under build, tool build, lib build, app asked");
-        assert_eq!(in_order(vec![part("a", "\tdepends = b"), part("b", "\tdepends = a"), part("c", "")]), Err(Fail::Cycle(vec!["a".into(), "b".into()])));
+        assert_eq!(in_order(vec![part("over", "\tdepends = a"), part("a", "\tmakedepends = b"), part("b", "\tmakedepends = a"), part("c", "")]), Err(Fail::Cycle(vec!["a".into(), "b".into()])));
+        // To run, they may need each other, but whoever is built with one of them needs it before.
+        assert_eq!(of(&in_order(vec![part("over", "\tdepends = a"), part("a", "\tdepends = b\n\tmakedepends = tool"), part("b", "\tdepends = a"), part("tool", "")]).unwrap()), "tool build, a build, b build, over build");
+        assert_eq!(of(&in_order(vec![part("a", "\tmakedepends = b"), part("b", "\tdepends = a")]).unwrap()), "b build, a build");
         // One that needs an older one of itself, and a newer one of another than there is.
         assert_eq!(of(&in_order(vec![part("b", "\tdepends = a>=3"), part("a", "\tmakedepends = a")]).unwrap()), "b build, a build");
     }
@@ -314,7 +354,7 @@ pub mod tests {
         two.recipe.verdict = Verdict::Unsafe { danger: 8, why: "it \"does\"\nthings".into() };
         two.recipe.files.push(recipe::File { path: "keys/pgp/a.asc".into(), bytes: vec![0, 255], runs: true });
         two.recipe.files.sort_by(|a, b| a.path.cmp(&b.path));
-        Plan { names: vec!["two".into(), "gtk3".into()], current: vec![item("local", "gtk3")], repository: vec![Package { item: item("extra", "lib"), size: 7, why: For::Needed }, Package { item: item("core", "gcc"), size: 9, why: For::Build }], aur: vec![part("tool", ""), two], remove: vec![Gone { name: "old".into(), version: "0-1".into(), by: "two".into() }], sandbox: true }
+        Plan { names: vec!["two".into(), "gtk3".into()], current: vec![item("local", "gtk3")], mark: vec![item("local", "gtk3")], asdeps: false, repository: vec![Package { item: item("extra", "lib"), size: 7, why: For::Needed }, Package { item: item("core", "gcc"), size: 9, why: For::Build }], aur: vec![part("tool", ""), two], remove: vec![Gone { name: "old".into(), version: "0-1".into(), by: "two".into() }], sandbox: true }
     }
     #[test]
     fn it_comes_back_as_it_was() {
@@ -341,8 +381,41 @@ pub mod tests {
     #[test]
     fn what_root_has_to_do_first() {
         let p = whole();
-        let of = |a: &Action| (a.aside, a.want.iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(" "), a.plan.len(), a.gone.len());
-        assert_eq!(p.before().iter().map(of).collect::<Vec<_>>(), [(true, "lib gcc".to_owned(), 2, 1)]);
-        assert!(Plan::default().before().is_empty());
+        let of = |a: &Action| (a.mark.len(), a.want.iter().map(|(i, r)| format!("{} {r:?}", i.name)).collect::<Vec<_>>().join(", "), a.plan.len(), a.gone.len());
+        assert_eq!(p.before().as_ref().map(of), Some((1, "lib Aside, gcc Aside".to_owned(), 2, 1)));
+        let own = |asdeps| { let mut p = Plan { repository: whole().repository, asdeps, ..Default::default() }; p.repository[1].why = For::Asked; p.before().as_ref().map(of) };
+        assert_eq!((own(false), own(true)), (Some((0, "lib Aside, gcc Own".into(), 2, 0)), Some((0, "lib Aside, gcc Other".into(), 2, 0))));
+        assert!(Plan::default().before().is_none() && Plan { mark: p.mark, ..Default::default() }.before().is_some());
+    }
+    #[test]
+    fn what_belongs_together() {
+        let of = |new: &[Local], later: &[Local], have: &[Local]| together(&new.iter().collect::<Vec<_>>(), later, have).iter().zip(new).filter(|k| *k.0).map(|k| k.1.name.clone()).collect::<Vec<_>>().join(" ");
+        let (app, data) = (|v: &str| l("app", v, &[], &[], &[&format!("data={v}")]), |v: &str| l("data", v, &[], &[], &[]));
+        // The installed one still needs the older one, and its newer one is still to come.
+        assert_eq!((of(&[data("2")], &[app("2")], &[app("1"), data("1")]), of(&[data("2"), app("2")], &[], &[app("1"), data("1")])), (String::new(), "data app".into()));
+        // Nobody has the older one, or whoever has it doesn't get a newer one.
+        assert_eq!((of(&[data("2")], &[app("2")], &[]), of(&[data("2")], &[], &[app("1"), data("1")])), ("data".into(), "data".into()));
+        // It needs one that's still to come, and so does another one through it.
+        assert_eq!(of(&[l("a", "1", &[], &[], &["b"]), l("on", "1", &[], &[], &["a"]), l("free", "1", &[], &[], &["zlib"])], &[l("b", "1", &[], &[], &["a"])], &[l("zlib", "1", &[], &[], &[])]), "free");
+        // An older one of that will do as well.
+        assert_eq!(of(&[l("a", "1", &[], &[], &["b"])], &[l("b", "2", &[], &[], &[])], &[l("b", "1", &[], &[], &[])]), "a");
+    }
+    #[test]
+    fn what_is_installed_when() {
+        let t = tempfile::tempdir().unwrap();
+        let file = || fs::File::create(t.path().join("x")).unwrap();
+        let built = |v: Local| Built { base: v.name.clone(), file: file(), size: 1, sum: String::new(), local: v, odd: vec![] };
+        let part = |n: &str, more: &str, w: For| Part { recipe: made(&format!("pkgbase = {n}\n\tpkgver = 2\n\tpkgrel = 1\n\tarch = any\n{more}\n\npkgname = {n}\n"), "package() { :; }"), packages: vec![(n.into(), w)] };
+        let mut p = Plan { aur: vec![part("tool", "", For::Build), part("data", "\tmakedepends = tool", For::Asked), part("lib", "", For::Needed), part("app", "\tdepends = data=2-1\n\tdepends = lib", For::Asked), part("more", "", For::Asked)], sandbox: true, ..Default::default() };
+        let v = [built(l("tool", "2-1", &[], &[], &[])), built(l("data", "2-1", &[], &[], &[])), built(l("lib", "2-1", &[], &[], &[])), built(l("app", "2-1", &[], &[], &["data=2-1", "lib"])), built(l("more", "2-1", &[], &[], &[]))];
+        let have = [l("data", "1-1", &[], &[], &[]), l("app", "1-1", &[], &[], &["data=1-1"])];
+        let of = |p: &Plan, n: usize, v: &[Built], l: &[Local]| p.ready(n, v, l).iter().map(|b| b.local.name.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!((0..5).map(|n| of(&p, n, &v[..=n], &have)).collect::<Vec<_>>(), ["", "", "", "data app lib", "data app more lib"]);
+        // One of them couldn't be built, so the other one stays as it is.
+        let v = [&v[1..3], &v[4..]].map(|v| v.iter().map(|b| built(b.local.clone())).collect::<Vec<_>>()).into_iter().flatten().collect::<Vec<_>>();
+        assert_eq!(of(&p, 4, &v, &have), "more");
+        // Nothing is shut in, so what's needed for building has to be there.
+        p.sandbox = false;
+        assert_eq!((of(&p, 0, &[built(l("tool", "2-1", &[], &[], &[]))], &have), of(&p, 4, &v, &[l("more", "2-1", &[], &[], &[])])), ("tool".into(), "data lib".into()));
     }
 }

@@ -16,8 +16,10 @@
   "id": "bdb849ee7d4e19dd517174fc961a8961f8730c9d2e002dd7cae391a06b03ff71",
   "download": 345372,
   "sandbox": true,
+  "asdeps": false,
   "names": ["caffeine-ng"],
   "current": [{ "name": "python-ewmh", "version": "0.1.6-8" }],
+  "mark": [{ "name": "python-ewmh", "version": "0.1.6-8" }],
   "repository": [
     { "repo": "extra", "name": "scdoc", "version": "1.11.5-1", "size": 15525, "for": "build" }
   ],
@@ -45,7 +47,9 @@
 | `download` | 需要从软件库下载的字节数 |
 | `sandbox` | 是否在沙盒中构建 |
 | `names` | 请求安装的名称 |
+| `asdeps` | 请求安装的软件包是否标记为依赖。更新时也是 `true`，已安装的软件包保留原来的标记 |
 | `current` | 其中已安装并且无需更新的软件包 |
+| `mark` | `current` 中目前标记为依赖、将要标记为单独指定安装的软件包 |
 | `repository` | 要从软件库安装的软件包，`size` 是需要下载的字节数 |
 | `aur` | 要从 AUR 安装的软件包，按构建顺序排列，每一项是一个软件包基础 |
 | `remove` | 因为与 `by` 冲突而要移除的已安装软件包 |

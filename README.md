@@ -23,11 +23,11 @@ fn main() -> Result<(), simaur::Fail> {
     let plan = simaur::plan(&["downgrade".into()], &options, &stop)?;
     // plan 包含全部软件包和构建文件，由你决定是否继续。
     let mut root = simaur::Root::start(Command::new("sudo").args(["simaur", "as-root"]))?;
-    for action in plan.before() { root.run(&action, &stop, &mut |_| {})?; }
+    if let Some(action) = plan.before() { root.run(&action, &stop, &mut |_| {})?; }
     let mut built = vec![];
     for n in 0..plan.aur.len() {
         plan.build(n, &mut built, &options, &stop, &mut |_output| {})?;
-        for action in plan.after(n, &built) { root.run(&action, &stop, &mut |_| {})?; }
+        if let Some(action) = plan.after(n, &built) { root.run(&action, &stop, &mut |_| {})?; }
     }
     root.end();
     Ok(())

@@ -77,7 +77,8 @@ fn verdict(v: &Verdict) -> String {
 }
 fn why(v: &Verdict) -> Option<&str> { if let Verdict::Unsafe { why, .. } = v { Some(why.as_str()).filter(|w| !w.is_empty()) } else { None } }
 pub fn title(s: &str, colour: bool) -> String { if colour { format!("\x1b[1;36m=== {s} ===\x1b[0m") } else { format!("=== {s} ===") } }
-pub fn current(v: &[Item]) -> String { tr!("已安装，无需更新：{}", "installed and up to date: {}", v.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ")) }
+pub fn names(v: &[Item]) -> String { v.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ") }
+pub fn current(v: &[Item]) -> String { tr!("已安装，无需更新：{}", "installed and up to date: {}", names(v)) }
 /// The whole plan, as lines.
 pub fn plan(p: &Plan, colour: bool) -> String {
     use simaur::For;
@@ -98,7 +99,8 @@ pub fn plan(p: &Plan, colour: bool) -> String {
     if !go.is_empty() { s += &tr!("构建依赖，完成后移除（{}）：{}\n", "Build dependencies, removed afterwards ({}): {}\n", go.len(), go.join("  ")); }
     for g in &p.remove { s += &tr!("移除：{}-{}（与 {} 冲突）\n", "Removed: {}-{} (in conflict with {})\n", g.name, g.version, g.by); }
     if p.download() > 0 { s += &tr!("下载大小：{}\n", "Download size: {}\n", size(p.download())); }
-    if !p.current.is_empty() { s += &tr!("已安装，无需更新：{}\n", "Installed and up to date: {}\n", p.current.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ")); }
+    if !p.current.is_empty() { s += &tr!("已安装，无需更新：{}\n", "Installed and up to date: {}\n", names(&p.current)); }
+    if !p.mark.is_empty() { s += &tr!("标记为单独指定安装：{}\n", "Marked as explicitly installed: {}\n", names(&p.mark)); }
     s
 }
 pub fn updates(u: &Updates, colour: bool) -> String {

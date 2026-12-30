@@ -74,7 +74,8 @@ impl Run {
         let cache = if root { "/var/cache/simaur".into() } else { var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache"))).ok_or_else(|| usage(tr!("未设置 HOME。", "HOME isn't set.")))?.join("simaur") };
         let log = if a.quiet { Some(log(&cache)?) } else { None };
         let user = if root { Some(User::new(a.user.as_deref()).map_err(|e| { wrong(&e); Over(1) })?) } else { None };
-        let o = Options::new(user.as_ref().and_then(|u| Some(u.room.as_ref()?.path().to_owned())).unwrap_or(cache));
+        let mut o = Options::new(user.as_ref().and_then(|u| Some(u.room.as_ref()?.path().to_owned())).unwrap_or(cache));
+        o.asdeps = a.asdeps;
         Ok(Run { a, o, user, me, log })
     }
     fn go(&mut self) -> Result<(), Over> {
@@ -104,7 +105,7 @@ impl Run {
             _ => {
                 self.shut_in()?;
                 let p = match self.a.dir.clone() { Some(d) => self.rooted(|| Plan::load(&d, self.a.id.as_deref()))?, None => simaur::plan(&self.a.names, &self.o, &STOP)? };
-                let is_done = if self.a.dir.is_some() { p.is_done() } else { p.repository.is_empty() && p.aur.is_empty() };
+                let is_done = if self.a.dir.is_some() { p.is_done() } else { p.repository.is_empty() && p.aur.is_empty() && p.mark.is_empty() };
                 if is_done { note(&if p.current.is_empty() { tr!("已安装，无需更新：{}", "installed and up to date: {}", p.names.join(" ")) } else { words::current(&p.current) }); return Ok(()); }
                 self.install(&p)
             }
@@ -144,14 +145,16 @@ impl Run {
         for q in &p.repository { if q.why == simaur::For::Asked { if of(&q.item.name).is_some() { yes.push(q.item.name.as_str()) } else { no.push(q.item.name.as_str()) } } }
         for (n, w) in p.aur.iter().flat_map(|a| &a.packages) { if *w == simaur::For::Asked { if of(n).is_some_and(|l| built.iter().any(|b: &Built| b.local.name == *n && b.local.version == l.version)) { yes.push(n) } else { no.push(n) } } }
         if !yes.is_empty() { done(&tr!("已安装：{}", "installed: {}", yes.join(" "))); }
+        if r.is_ok() && !p.mark.is_empty() { done(&tr!("已标记为单独指定安装：{}", "marked as explicitly installed: {}", words::names(&p.mark))); }
         if !no.is_empty() { wrong(&tr!("未安装：{}", "not installed: {}", no.join(" "))); }
         if let (Err(_), Some((l, _))) = (&r, &self.log) { note(&tr!("日志：{}", "log: {}", l.display())); }
         r
     }
     fn steps(&mut self, p: &Plan, root: &mut Root, built: &mut Vec<Built>) -> Result<(), Over> {
         let tell = &mut |t| if let Some(s) = words::told(t) { note(&s) };
-        for a in p.before() {
-            note(&if a.aside { tr!("正在安装依赖", "installing dependencies") } else { tr!("正在安装 {}", "installing {}", a.want.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ")) });
+        if let Some(a) = p.before() {
+            let own: Vec<&str> = p.repository.iter().filter(|q| q.why == simaur::For::Asked).map(|q| q.item.name.as_str()).collect();
+            if !a.want.is_empty() { note(&if own.is_empty() { tr!("正在安装依赖", "installing dependencies") } else { tr!("正在安装 {}", "installing {}", own.join(" ")) }); }
             root.run(&a, &STOP, tell)?;
         }
         let mut end = None;
@@ -163,7 +166,7 @@ impl Run {
             let out = &mut |b: &[u8]| { match log { Some(mut l) => l.write_all(b), None => io::stdout().write_all(b).and_then(|()| io::stdout().flush()) }.ok(); };
             let r = p.build(n, built, &self.o, &STOP, out).and_then(|()| {
                 for b in &built[had..] { for o in &b.odd { warn(&words::odd(&b.local.name, o)); } }
-                for a in p.after(n, built) { note(&tr!("正在安装 {}", "installing {}", a.want.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" "))); root.run(&a, &STOP, tell)?; }
+                if let Some(a) = p.after(n, built) { note(&tr!("正在安装 {}", "installing {}", a.want.iter().map(|w| w.0.name.as_str()).collect::<Vec<_>>().join(" "))); root.run(&a, &STOP, tell)?; }
                 Ok(())
             });
             // What others need may still be built if one of them can't be, unless nothing can.
