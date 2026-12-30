@@ -9,6 +9,7 @@ use crate::process::command;
 use crate::versions::{fits, wish};
 
 const LOCAL: &str = "/var/lib/pacman/local";
+const SYNC: &str = "/var/lib/pacman/sync";
 const PACMAN: &str = "/usr/bin/pacman";
 
 /// A package that's installed, or as it would be.
@@ -79,11 +80,13 @@ fn planned(s: &str) -> Option<Vec<Far>> {
 pub fn serve(needs: &[String]) -> Result<(Vec<String>, Vec<String>), Fail> {
     if needs.is_empty() { return Ok((vec![], vec![])); }
     let Err(e) = said(&["-Sddp", "--print-format", "%n"], needs) else { return Ok((needs.to_vec(), vec![])) };
-    // It names all of those at once. But if there's a list it doesn't have yet, nobody can tell.
+    // It names all of those at once.
     let gone: Vec<&str> = e.lines().filter_map(|l| l.split_once("target not found: ")).map(|x| x.1.trim()).collect();
-    if gone.is_empty() || matches!(failed(&e), Fail::Outdated(_)) { return Err(failed(&e)); }
+    if gone.is_empty() { return Err(failed(&e)); }
     Ok(needs.iter().cloned().partition(|d| !gone.contains(&d.as_str())))
 }
+/// Whether pacman has fetched the lists of all repositories at least once. It doesn't say so when it only plans.
+pub fn has_lists() -> bool { let v = setting("--repo-list"); v.iter().all(|r| Path::new(SYNC).join(format!("{r}.db")).exists()) }
 /// Which of these a repository has, by just this name.
 pub fn there(names: &[String]) -> Result<Vec<String>, Fail> {
     let names: Vec<&String> = names.iter().filter(|n| is_name(n)).collect();

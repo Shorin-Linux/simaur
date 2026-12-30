@@ -89,6 +89,10 @@ fn running(v: &[Part], l: &[Local]) -> Vec<String> { v.iter().flat_map(|p| p.pac
 
 /// `renew` are those that are known to be newer than what's installed.
 pub fn make(names: &[String], renew: &[String], o: &Options, stop: &AtomicBool) -> Result<Plan, Fail> {
+    // As long as pacman has no list of a repository, what's in there is only missing to us.
+    worked_out(names, renew, o, stop).map_err(|f| if matches!(f, Fail::Missing(_) | Fail::Needs { .. }) && !pacman::has_lists() { Fail::Outdated(vec![]) } else { f })
+}
+fn worked_out(names: &[String], renew: &[String], o: &Options, stop: &AtomicBool) -> Result<Plan, Fail> {
     let room = Room::new(&o.cache)?;
     let ask = Ask { o, room: &room, stop };
     let l = pacman::locals();
