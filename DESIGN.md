@@ -99,4 +99,4 @@ plan=$(simaur fetch --json downgrade ./review) || exit
 simaur install --yes --from ./review --id "$(jq -r .id <<< "$plan")"
 ```
 
-退出代码见 [docs/命令.md](docs/命令.md)，JSON 的格式见 [docs/json.md](docs/json.md)。
+退出代码见 [docs/command.md](docs/command.md)，JSON 的格式见 [docs/json.md](docs/json.md)。

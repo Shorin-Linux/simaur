@@ -9,7 +9,7 @@ simaur install fastfetch downgrade caffeine-ng   # 软件库和 AUR 中的软件
 simaur update                                    # 更新 AUR 软件包
 ```
 
-运行 `simaur --help` 可以查看全部选项，详细说明见 [docs/命令.md](docs/命令.md)。
+运行 `simaur --help` 可以查看全部选项，详细说明见 [docs/command.md](docs/command.md)。
 
 ## 库
 

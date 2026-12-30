@@ -85,7 +85,7 @@
 
 ## 错误
 
-出错时输出以下内容，退出代码见[命令](命令.md#退出代码)：
+出错时输出以下内容，退出代码见[命令](command.md#退出代码)：
 
 ```json
 { "format": 1, "error": { "kind": "missing", "names": ["no-such-package"] } }
