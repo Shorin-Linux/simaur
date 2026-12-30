@@ -163,7 +163,7 @@ impl Run {
                 Ok(())
             });
             // What others need may still be built if one of them can't be, unless nothing can.
-            if let Err(f) = r { match f { Fail::Stopped | Fail::Space | Fail::Locked | Fail::Sandbox | Fail::Root => return Err(f.into()), f => { let o = Over::from(f); end.get_or_insert(o); } } }
+            if let Err(f) = r { match f { Fail::Stopped | Fail::Space | Fail::Locked | Fail::Sandbox | Fail::Root | Fail::Lost => return Err(f.into()), f => { let o = Over::from(f); end.get_or_insert(o); } } }
         }
         end.map_or(Ok(()), Err)
     }

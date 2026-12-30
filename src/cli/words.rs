@@ -22,7 +22,7 @@ pub(crate) use tr;
 pub fn code(f: &Fail) -> u8 {
     match f {
         Fail::Missing(_) => 4, Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks(_) | Fail::Files => 6, Fail::Offline | Fail::Server(_) => 7, Fail::Recipe(_) | Fail::Build { .. } => 8,
-        Fail::Root => 9, Fail::Locked => 10, Fail::Space => 11, Fail::Changed => 12, Fail::Outdated(_) => 13, Fail::Sandbox => 14, Fail::Stopped => 130, Fail::Other(_) => 1,
+        Fail::Root => 9, Fail::Locked => 10, Fail::Space => 11, Fail::Changed => 12, Fail::Outdated(_) => 13, Fail::Sandbox => 14, Fail::Stopped => 130, Fail::Lost | Fail::Other(_) => 1,
     }
 }
 /// A name for other programs, and what it's about.
@@ -31,7 +31,7 @@ fn kind(f: &Fail) -> (&'static str, Vec<&str>) {
     match f {
         Fail::Missing(v) => ("missing", all(v)), Fail::Needs { what, by } => ("needs", vec![what, by]), Fail::Cycle(v) => ("cycle", all(v)), Fail::Arch(n) => ("arch", vec![n]), Fail::Conflict(a, b) => ("conflict", vec![a, b]),
         Fail::Breaks(v) => ("breaks", all(v)), Fail::Outdated(v) => ("outdated", all(v)), Fail::Recipe(b) => ("recipe", vec![b]), Fail::Offline => ("offline", vec![]), Fail::Server(s) => ("server", vec![s]), Fail::Build { base, .. } => ("build", vec![base]),
-        Fail::Sandbox => ("sandbox", vec![]), Fail::Changed => ("changed", vec![]), Fail::Files => ("files", vec![]), Fail::Root => ("root", vec![]), Fail::Locked => ("locked", vec![]), Fail::Space => ("space", vec![]), Fail::Stopped => ("stopped", vec![]), Fail::Other(s) => ("other", vec![s]),
+        Fail::Sandbox => ("sandbox", vec![]), Fail::Changed => ("changed", vec![]), Fail::Files => ("files", vec![]), Fail::Root => ("root", vec![]), Fail::Lost => ("lost", vec![]), Fail::Locked => ("locked", vec![]), Fail::Space => ("space", vec![]), Fail::Stopped => ("stopped", vec![]), Fail::Other(s) => ("other", vec![s]),
     }
 }
 pub fn json(f: &Fail) -> Json { let (k, v) = kind(f); [("format", 1u64.into()), ("error", [("kind", k.into()), ("names", v.into_iter().map(Json::from).collect::<Vec<_>>().into())].into())].into() }
@@ -59,6 +59,7 @@ pub fn failed(f: &Fail) -> String {
         Fail::Changed => tr!("内容与计划不符，已停止。", "something differs from the plan. Stopped."),
         Fail::Files => tr!("软件包中的文件已存在于系统中，无法安装。", "files of the package exist in the system already. It can't be installed."),
         Fail::Root => tr!("未取得 root 权限。", "couldn't get root privileges."),
+        Fail::Lost => tr!("以 root 身份运行的部分意外结束。", "the part that runs as root ended unexpectedly."),
         Fail::Locked => tr!("pacman 的数据库已被锁定。如果没有正在运行的 pacman，请删除 /var/lib/pacman/db.lck。", "pacman's database is locked. If no pacman is running, remove /var/lib/pacman/db.lck."),
         Fail::Space => tr!("磁盘空间不足。", "not enough disk space."), Fail::Stopped => tr!("已取消。", "cancelled."), Fail::Other(s) => s.clone(),
     }

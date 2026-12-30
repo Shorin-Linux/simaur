@@ -75,10 +75,9 @@ impl Root {
     }
     /// Has it done, or stopped as long as that's possible. After that the next one may follow.
     pub fn run(&mut self, a: &Action, stop: &AtomicBool, tell: &mut dyn FnMut(Told)) -> Result<(), Fail> {
-        let gone = || Fail::Other("as-root".into());
-        self.to.write_all(a.write().as_bytes()).map_err(|_| gone())?;
-        for f in &a.files { let n = io::copy(&mut again(&f.file)?.take(f.size), &mut self.to).map_err(|_| gone())?; if n != f.size { return Err(Fail::Changed); } }
-        loop { match self.line(Some(stop)).ok_or_else(gone)?.as_str() { "wait" => tell(Told::Waits), "write" => tell(Told::Writes), "done" => return Ok(()), l => return Err(said(l)) } }
+        self.to.write_all(a.write().as_bytes()).map_err(|_| Fail::Lost)?;
+        for f in &a.files { let n = io::copy(&mut again(&f.file)?.take(f.size), &mut self.to).map_err(|_| Fail::Lost)?; if n != f.size { return Err(Fail::Changed); } }
+        loop { match self.line(Some(stop)).ok_or(Fail::Lost)?.as_str() { "wait" => tell(Told::Waits), "write" => tell(Told::Writes), "done" => return Ok(()), l => return Err(said(l)) } }
     }
     /// Nothing follows. What was installed aside and that nothing needs is removed, and what that was comes back.
     pub fn end(self) -> Vec<String> {

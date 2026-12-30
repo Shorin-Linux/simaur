@@ -62,6 +62,7 @@ pub enum Fail {
     /** It isn't any more what it was when it was planned. */ Changed,
     /** Files that belong to something else are in the way. */ Files,
     /** The user didn't become root. */ Root,
+    /** The part that runs as root has ended before its time. */ Lost,
     /** Somebody else is installing something, or was cut off while they did. */ Locked,
     Space, Stopped, Other(String),
 }
