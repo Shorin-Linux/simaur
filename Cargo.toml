@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 authors = ["shorin"]
 license = "MIT"
+repository = "https://github.com/Shorin-Linux/simaur"
 description = "Installs packages from the AUR: a small library, and a command on top of it"
 publish = false
 

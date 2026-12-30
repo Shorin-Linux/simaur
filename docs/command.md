@@ -205,7 +205,7 @@ simaur install --yes --sudo "sudo -n" downgrade
 你也可以直接以 root 身份运行 simaur，例如在 `arch-chroot` 中。此时构建仍然由普通用户进行。`--user` 指定这个用户；如果没有指定，simaur 就使用一个临时用户，结束后不会留下这个用户的任何内容：
 
 ```bash
-simaur install --yes --user shorin downgrade
+simaur install --yes --user me downgrade
 ```
 
 ## 选项

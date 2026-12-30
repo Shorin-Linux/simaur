@@ -1,0 +1,44 @@
+# 每次推送和 PR 都在 Arch Linux 中运行 clippy 和单元测试。
+#
+# 需要真正安装软件包的测试（tests/system）不在这里运行，它们需要单独准备的系统。
+# 只使用官方 action，不使用任何 secret。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    container:
+      image: archlinux:base-devel
+      # 沙盒的测试需要在容器中创建命名空间。
+      options: --privileged
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - name: 安装依赖
+        run: |
+          sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          pacman -Syu --noconfirm --needed git rust bubblewrap
+      - uses: actions/checkout@v7
+      # makepkg 不能以 root 身份运行，所以测试由普通用户运行。
+      - name: 创建普通用户
+        run: useradd -m tester && chown -R tester .
+      - name: clippy
+        run: setpriv --reuid tester --regid tester --init-groups env HOME=/home/tester cargo clippy --locked --all-targets
+      - name: 单元测试
+        run: setpriv --reuid tester --regid tester --init-groups env HOME=/home/tester cargo test --locked

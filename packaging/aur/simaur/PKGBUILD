@@ -1,0 +1,37 @@
+# Maintainer: SHORiN-KiWATA <fcl709@outlook.com>
+pkgname=simaur
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Installs packages from the AUR and the repositories, for scripts and by hand'
+arch=('x86_64')
+url='https://github.com/Shorin-Linux/simaur'
+license=('MIT')
+# What building takes besides, base-devel, is brought along when it's needed.
+depends=('glibc' 'libgcc' 'pacman' 'git' 'curl' 'libarchive' 'coreutils' 'bash')
+makedepends=('cargo' 'lld')
+optdepends=('bubblewrap: builds packages in a sandbox'
+            'sudo: installs packages as an ordinary user')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+# There's no release yet. updpkgsums puts its sum here.
+sha256sums=('SKIP')
+options=('!debug' '!lto')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  export RUSTFLAGS="-Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,-z,relro,-z,now,-z,pack-relative-relocs,--icf=all"
+  cargo build --frozen --release --target "$CARCH-unknown-linux-gnu"
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 "target/$CARCH-unknown-linux-gnu/release/simaur" -t "$pkgdir/usr/bin"
+  install -Dm644 docs/*.md -t "$pkgdir/usr/share/doc/$pkgname"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}
