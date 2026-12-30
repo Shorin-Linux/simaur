@@ -207,9 +207,10 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     }
     for ((l, f), new) in old.iter().zip(fresh::moved(&old, ask)) { if new { far.push(f.clone()) } else { p.current.push(as_it_is(l)) } }
     // Something in a repository may stand for it, as with pacman, if nothing that's there does.
-    asked.retain(|n| { let l = l.iter().find(|l| l.serves(n)); p.current.extend(l.map(as_it_is)); l.is_none() });
+    asked.retain(|n| { let l = l.iter().find(|l| l.serves(n)); p.current.extend(l.map(as_it_is)); if l.is_some() && miss.is_some() { p.unchecked.push(n.clone()); } l.is_none() });
+    // The AUR may have one of just that name, and as long as that can't be told nothing else is taken for it.
+    if let Some(why) = miss && !asked.is_empty() { return Err(No { why, of: asked }); }
     let (others, none): (Vec<_>, Vec<_>) = asked.into_iter().partition(|n| some.contains(n));
-    if let Some(why) = miss && !none.is_empty() { return Err(No { why, of: none }); }
     missing.extend(none);
     if !missing.is_empty() { return Err(No { why: Fail::Missing(missing.iter().map(|n| clean(n)).collect()), of: missing }); }
     let asked: Vec<String> = far.iter().map(|f| f.name.clone()).collect();

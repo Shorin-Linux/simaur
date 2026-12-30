@@ -48,4 +48,11 @@ P
 SAYS="at most 200 AUR packages" t "asked for" 1 simaur plan --rebuild $(seq -f 'm-%03.0f' 0 204)
 b=$EPOCHSECONDS; simaur update --yes > /tmp/many 2>&1; c=$?; echo "after $((EPOCHSECONDS - b)) s"; is "they end with why the first one isn't there" $c 4; is "from the first to the last" "$(pacman -Q | grep "^m-.* 2-1" | xargs)" "m-000 2-1 m-150 2-1 m-204 2-1"; is "each is only built once" "$(grep -c "building m-" /tmp/many)" 3; is "each of the rest is named" "$(grep -c "left out m-" /tmp/many)" 202
 rm -rf /var/lib/pacman/local/m-*
+echo "--- the AUR is out of order"
+own o-prov 1-1 0 '' 'provides = z-name'; own o-real 1-1 0; aur <<'P'
+add('z-name', p('z-name'))
+P
+SAYS="1. z-name 1-1" t "there's one in the AUR" 0 simaur plan z-name; echo 503 > /tmp/aur-bad
+NOT="o-prov z-name o-real" t "nothing else is taken for it" 7 $I z-name o-real; HAS=o-real NOT=o-prov SAYS="left out z-name: aur.archlinux.org" t "with --keep-going the rest is installed" 7 $I -k z-name o-real; HAS=o-real t "one of just that name in a repository" 0 $I o-real
+pacman -S --noconfirm o-prov > /dev/null 2>&1; SAYS="weren't checked for newer versions: z-name" t "something that's there stands for it" 0 $I z-name; rm /tmp/aur-bad; drop o-prov o-real
 over
