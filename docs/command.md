@@ -90,6 +90,8 @@ simaur install --yes --from ./review --id "$(jq -r .id <<< "$plan")"
 simaur install --from ./review --skip yay-bin
 ```
 
+simaur 只安装保存的计划中的内容。如果软件库在保存之后已经更新，并且其中的软件包与计划不同，simaur 就停止，你需要重新运行 `simaur fetch`。
+
 如果你希望审查时参考构建文件的修改历史，例如与已安装版本相比的改动，请同时使用 `--json` 和 `--history`。simaur 这时会下载完整的历史，因此需要更长的时间。
 
 JSON 的格式见 [json.md](json.md)。

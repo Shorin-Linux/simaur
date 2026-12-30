@@ -198,7 +198,8 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     let is_own = |f: &pacman::Far| targets.contains(&f.item.name) || others.iter().any(|d| f.local.serves(d));
 
     let first = with(&targets, &others, &[])?;
-    let base: Vec<Local> = l.iter().cloned().chain(first.iter().map(|f| f.local.clone())).collect();
+    // What pacman would choose for these isn't sure yet, so whoever else needs some of that says so.
+    let base: Vec<Local> = l.iter().cloned().chain(first.iter().filter(|f| targets.contains(&f.item.name)).map(|f| f.local.clone())).collect();
     fetch(&mut p.aur, &far, ask).map_err(|(why, n)| No { why, of: vec![n] })?;
     let mut served: Vec<String> = vec![];
     loop {
@@ -267,6 +268,11 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     };
     for (n, a) in new.iter().enumerate() { if let Some(b) = new[n + 1..].iter().find(|b| is_against(a, b)) { return Err(blame(Fail::Conflict(a.name.clone(), b.name.clone()), &[&b.name])); } }
     let gone = pacman::conflicts(&new, &l);
+    // What a new one needs is there, but goes for another one, or for a newer one of itself.
+    let is_lost = |d: &str| !new.iter().any(|n| n.serves(d)) && l.iter().any(|l| l.serves(d)) && !l.iter().any(|l| l.serves(d) && !new.iter().any(|n| n.name == l.name) && !gone.iter().any(|g| g.0.name == l.name));
+    if let Some((n, d)) = new.iter().flat_map(|n| n.depends.iter().map(move |d| (n, d))).find(|x| is_lost(x.1)) { return Err(blame(Fail::Needs { what: clean(d), by: n.name.clone() }, &[&n.name])); }
+    let tools: Vec<String> = p.aur.iter().flat_map(|a| a.recipe.info.needs(&a.names())).filter(|d| is_lost(d)).collect();
+    if let Some((l, by)) = gone.iter().find(|g| tools.iter().any(|d| g.0.serves(d))) { return Err(blame(Fail::Conflict(by.clone(), l.name.clone()), &[by])); }
     // One that was asked for as well doesn't go for another.
     if let Some((l, by)) = gone.iter().find(|g| p.current.iter().any(|c| c.name == g.0.name)) { return Err(blame(Fail::Conflict(by.clone(), l.name.clone()), &[by])); }
     let broken = pacman::broken(&new, &gone.iter().map(|g| g.0.clone()).collect::<Vec<_>>(), &l);
@@ -331,15 +337,30 @@ impl Plan {
     }
     /// How much there is to download from pacman's repositories.
     pub fn download(&self) -> u64 { self.repository.iter().map(|p| p.size).sum() }
-    /// The same without what these recipes make and what was asked for and needs that. Nobody is asked for anything, and all other recipes stay just what they are.
+    /// The same without what these recipes make and what was asked for and needs that. Nobody is asked for anything, and there's nothing in it that isn't in this one. That's `Changed` if it can't be so any more.
     pub fn without(&self, bases: &[&str], o: &Options, stop: &AtomicBool) -> Result<Plan, Fail> {
         let asked: Vec<String> = self.aur.iter().flat_map(|p| &p.packages).filter(|n| n.1 == For::Asked).map(|n| n.0.clone()).collect();
         let go = lead(&self.aur, &asked, bases);
         let names: Vec<String> = self.names.iter().filter(|n| !go.contains(n)).cloned().collect();
-        let (room, o) = (Room::new(&o.cache)?, Options { vaur: self.vaur, sandbox: self.sandbox, rebuild: self.rebuild, ..o.clone() });
-        let p = planned(Wish { names: &names, renew: true, asdeps: self.asdeps, partial: false }, &Ask::alone(&o, &room, stop, self.aur.iter().map(|p| &p.recipe)))?;
+        // What was taken where something else would have done is taken again.
+        let prefer = self.repository.iter().map(|p| p.item.name.clone()).collect();
+        let (room, o) = (Room::new(&o.cache)?, Options { vaur: self.vaur, sandbox: self.sandbox, rebuild: self.rebuild, prefer, ..o.clone() });
+        let ask = Ask::alone(&o, &room, stop, self.aur.iter().map(|p| &p.recipe));
+        // So is which of them there's something newer of.
+        ask.known().moved.extend(self.current.iter().map(|c| (c.name.clone(), false)).chain(asked.iter().map(|n| (n.clone(), true))));
+        let p = planned(Wish { names: &names, renew: false, asdeps: self.asdeps, partial: false }, &ask)?;
+        if !p.is_within(self) { return Err(Fail::Changed); }
         let choices = self.choices.iter().filter(|c| p.repository.iter().any(|q| q.item.name == c.from[0].name) || p.aur.iter().any(|a| a.packages.iter().any(|q| q.0 == c.from[0].name))).cloned().collect();
         Ok(Plan { left: self.left.clone(), unchecked: self.unchecked.clone(), choices, ..p })
+    }
+    /// Whether it does nothing the other one doesn't.
+    fn is_within(&self, o: &Plan) -> bool {
+        // What was to go again afterwards doesn't stay.
+        let fits = |a: For, b: For| a == b || a == For::Build || b == For::Asked;
+        self.repository.iter().all(|p| o.repository.iter().any(|q| q.item == p.item && fits(p.why, q.why)))
+            && self.aur.iter().all(|a| o.aur.iter().any(|b| b.recipe == a.recipe && a.packages.iter().all(|p| b.packages.iter().any(|q| q.0 == p.0 && fits(p.1, q.1)))))
+            && self.remove.iter().all(|g| o.remove.iter().any(|h| (&h.name, &h.version) == (&g.name, &g.version)))
+            && self.mark.iter().all(|m| o.mark.iter().any(|n| n.name == m.name) || o.repository.iter().any(|p| p.item.name == m.name && p.why == For::Asked))
     }
     fn reason(&self, w: For) -> Reason { match w { For::Asked if self.asdeps => Reason::Other, For::Asked => Reason::Own, _ => Reason::Aside } }
     /// What has to be run as root before anything is built, if there's something: installs what's from pacman's repositories, and marks what's there already.
@@ -534,6 +555,16 @@ pub mod tests {
         for (a, b) in [("\"asked\"", "\"build\""), ("\"unsafe\"", "\"safe\""), ("\"lib\"", "\"evil\""), ("\"two-more\"", "\"x\""), ("\"base\":\"two\"", "\"base\":\"../two\""), ("\"format\":1", "\"format\":2"), ("{", "")] { assert!(list.contains(a)); put(LIST, list.replacen(a, b, 1).as_bytes()); assert_eq!(Plan::load(&d, None), Err(Fail::Changed), "{a}"); }
         put(LIST, list.as_bytes());
         assert!(Plan::load(&d, None).is_ok());
+    }
+    #[test]
+    fn nothing_more_than_was_planned() {
+        let p = whole();
+        let but = |f: &dyn Fn(&mut Plan)| { let mut q = whole(); f(&mut q); q.is_within(&p) };
+        assert!(but(&|_| {}) && but(&|q| q.aur.truncate(1)) && but(&|q| { q.repository.clear(); q.remove.clear(); }) && but(&|q| q.repository[0].why = For::Build) && but(&|q| q.repository[0].size = 0));
+        // Another version, one that stays though it was to go, one more, another recipe or another package of one, and more that goes.
+        assert!(!but(&|q| q.repository[0].item.version = "2-1".into()) && !but(&|q| q.repository[1].why = For::Needed) && !but(&|q| q.repository[0].item.name = "x".into()));
+        assert!(!but(&|q| q.aur[0].recipe.files[0].bytes.push(b'x')) && !but(&|q| q.aur[0].packages.push(("more".into(), For::Build))) && !but(&|q| q.aur[1].packages[1].1 = For::Asked));
+        assert!(!but(&|q| q.remove[0].name = "x".into()) && !but(&|q| q.mark[0].name = "x".into()) && !p.is_within(&Plan::default()) && Plan::default().is_within(&p));
     }
     #[test]
     fn what_root_has_to_do_first() {
