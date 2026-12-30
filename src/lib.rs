@@ -24,7 +24,7 @@ use std::sync::atomic::AtomicBool;
 
 use vaur::Patience;
 
-pub use build::{Built, Odd, Why};
+pub use build::{Built, Odd, Step, Why};
 pub use check::Item;
 pub use fresh::{Update, Updates, updates};
 pub use history::{Change, History, Since};

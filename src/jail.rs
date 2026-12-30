@@ -160,6 +160,20 @@ fn at(d: &File, name: &std::ffi::OsStr, how: i32) -> Option<File> {
     let fd = unsafe { libc::openat(d.as_raw_fd(), n.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC | how) };
     (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
 }
+/// How many bytes are in one of the folders, as long as that's no more than so many files.
+pub fn weight(p: &Path) -> u64 {
+    fn of(d: &File, deep: u8, left: &mut u32) -> u64 {
+        let mut n = 0;
+        for e in inside(d).into_iter().flatten().flatten() {
+            if *left == 0 { break; }
+            *left -= 1;
+            // Of the entry itself.
+            match e.metadata() { Ok(m) if m.is_dir() => if deep > 0 && let Some(d) = at(d, &e.file_name(), libc::O_DIRECTORY) { n += of(&d, deep - 1, left); }, Ok(m) if m.is_file() => n += m.len(), _ => {} }
+        }
+        n
+    }
+    folder(p).map_or(0, |f| of(&f, 8, &mut 10_000))
+}
 /// One of the files in there, if it's really one, of ours, and has no other name.
 fn file(d: &File, name: &std::ffi::OsStr) -> Option<File> {
     // SAFETY: only asks.

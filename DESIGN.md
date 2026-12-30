@@ -47,7 +47,7 @@ let mut root = simaur::Root::start(Command::new("sudo").args(["simaur", "as-root
 if let Some(action) = plan.before() { root.run(&action, &stop, &mut |_| {})?; }
 let mut built = vec![];
 for n in 0..plan.aur.len() {
-    plan.build(n, &mut built, &options, &stop, &mut |output| {})?;
+    plan.build(n, &mut built, &options, &stop, &mut |step| {})?; // 输出和进度
     if let Some(action) = plan.after(n, &built) { root.run(&action, &stop, &mut |_| {})?; }
 }
 root.end();
@@ -61,6 +61,7 @@ root.end();
 - `Plan::without`：去掉计划中的某些软件包、需要它们的软件包和不再需要的依赖，例如你审查之后拒绝的软件包。它不连接网络，其余的构建文件保持不变。
 - `Options::history`：构建文件附带修改历史、与已安装版本相比的改动和 AUR 中的信息，供审查使用。默认只下载最新的提交。
 - `updates`：已安装的 AUR 软件包中有新版本的部分，包括 `-git` 软件包。
+- `Step`、`Told`：构建和安装过程中告诉调用者的内容。`Step` 包含构建过程的输出、源文件已下载的字节数和速度，以及构建开始；`Told` 包含从软件库下载的字节数和总数、正在等待其他 pacman，以及从此不能再中止。
 - `Fail`：出错的原因，例如 `Missing`、`Conflict`、`Outdated`、`Offline`、`Build`。
 
 ## 沙盒
@@ -93,8 +94,8 @@ simaur update                     更新 AUR 软件包
 | `-y, --yes` | 不询问 |
 | `-q, --quiet` | pacman 和 makepkg 的输出写入日志 |
 | `--json` | 以 JSON 输出（`plan`、`fetch`、`updates`） |
-| `--id 校验值` | 与 `--from` 一起使用，内容不同时停止 |
 | `--history` | JSON 中包含构建文件的修改历史 |
+| `--id 校验值` | 与 `--from` 一起使用，内容不同时停止 |
 | `--unsafe 软件包` | 允许安装被判定为不安全的软件包，可多次使用 |
 | `--sandbox` | 没有沙盒时停止 |
 | `--sudo 程序` | 取得 root 权限的程序，默认为 `sudo` |

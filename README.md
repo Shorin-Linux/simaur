@@ -26,7 +26,7 @@ fn main() -> Result<(), simaur::Fail> {
     if let Some(action) = plan.before() { root.run(&action, &stop, &mut |_| {})?; }
     let mut built = vec![];
     for n in 0..plan.aur.len() {
-        plan.build(n, &mut built, &options, &stop, &mut |_output| {})?;
+        plan.build(n, &mut built, &options, &stop, &mut |_step| {})?;
         if let Some(action) = plan.after(n, &built) { root.run(&action, &stop, &mut |_| {})?; }
     }
     root.end();

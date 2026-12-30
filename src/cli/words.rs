@@ -56,7 +56,7 @@ pub fn failed(f: &Fail) -> String {
         Fail::Space => tr!("磁盘空间不足。", "not enough disk space."), Fail::Stopped => tr!("已取消。", "cancelled."), Fail::Other(s) => s.clone(),
     }
 }
-pub fn told(t: Told) -> Option<String> { match t { Told::Waits => Some(tr!("其他程序正在使用 pacman，正在等待。", "another program is using pacman. Waiting.")), Told::Writes => None } }
+pub fn told(t: Told) -> Option<String> { match t { Told::Waits => Some(tr!("其他程序正在使用 pacman，正在等待。", "another program is using pacman. Waiting.")), Told::Loads { .. } | Told::Writes => None } }
 pub fn odd(name: &str, o: &Odd) -> String {
     match o {
         Odd::Replaces(w) => tr!("{name} 声明替代 {w}，构建文件中没有此声明。", "{name} replaces {w}, which its build files don't say."), Odd::Provides(w) => tr!("{name} 声明提供 {w}，构建文件中没有此声明。", "{name} provides {w}, which its build files don't say."),

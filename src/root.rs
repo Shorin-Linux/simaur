@@ -10,7 +10,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant, SystemTime};
@@ -54,7 +54,7 @@ pub struct Action<'a> {
 }
 /// What it says meanwhile.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Told { /** Somebody else is installing something. */ Waits, /** From now on it can't be stopped. */ Writes }
+pub enum Told { /** Somebody else is installing something. */ Waits, /** So many bytes of all that has to be downloaded have come. */ Loads { have: u64, all: u64 }, /** From now on it can't be stopped. */ Writes }
 
 /// The part that runs as root, once it runs.
 pub struct Root { child: Child, to: ChildStdin, from: ChildStdout, had: Vec<u8> }
@@ -98,7 +98,7 @@ impl Root {
         let mut told = false;
         // It's told once that it's to stop.
         let on = &mut |r: &mut Self| { if !told && stop.load(Relaxed) { told = true; r.to.write_all(b"cancel\n").ok(); } true };
-        loop { match self.line(on).ok_or(Fail::Lost)?.as_str() { "wait" => tell(Told::Waits), "write" => tell(Told::Writes), "done" => return Ok(()), l => return Err(said(l)) } }
+        loop { match self.line(on).ok_or(Fail::Lost)?.as_str() { l if l.starts_with("load ") => { let mut w = l.split(' ').skip(1).map(|n| n.parse().unwrap_or(0)); tell(Told::Loads { have: w.next().unwrap_or(0), all: w.next().unwrap_or(0) }); } "wait" => tell(Told::Waits), "write" => tell(Told::Writes), "done" => return Ok(()), l => return Err(said(l)) } }
     }
     /// Nothing follows. What was installed aside and that nothing needs is removed, and what that was comes back.
     pub fn end(self) -> Vec<String> {
@@ -318,7 +318,8 @@ impl Job {
         let (now, l) = (pacman::plan_by(if get { "-Sp" } else { "-Up" }, what)?, locals());
         self.agrees(&now, &l)?;
         // Downloading can be stopped, and does nothing to the system.
-        if now.iter().any(|f| f.size > 0 && f.item.repo != "local") { pacman_does(&["-Sw"], what, Some(input), set)?; }
+        let loads: Vec<(u64, String)> = now.iter().filter(|f| f.size > 0 && f.item.repo != "local").map(|f| (f.size, f.file.clone())).collect();
+        if !loads.is_empty() { let mut l = Load::new(&loads); pacman_does(&["-Sw"], what, Some(input), set, &mut || l.tell())?; }
         if input.wants_out() { return Err(Fail::Stopped); }
         let new: Vec<(&str, Reason)> = now.iter().filter(|f| !l.iter().any(|l| l.name == f.item.name)).map(|f| (f.item.name.as_str(), self.want.iter().find(|w| w.0 == f.item).map_or(Reason::Aside, |w| w.1))).collect();
         // It may be cut off at any time from now on.
@@ -330,9 +331,9 @@ impl Job {
         if all { how.push("--asdeps"); }
         // The answer to whether something in the way is to be removed, which is no otherwise. What that would be was compared before.
         if !self.gone.is_empty() { how.push("--ask=4"); }
-        pacman_does(&how, what, None, set)?;
+        pacman_does(&how, what, None, set, &mut || {})?;
         let others: Vec<String> = new.iter().filter(|n| n.1 != Reason::Own && !all).map(|n| n.0.to_owned()).collect();
-        if !others.is_empty() { patiently(input, &mut |_| pacman_does(&["-D", "--asdeps"], &others, None, set))?; }
+        if !others.is_empty() { patiently(input, &mut |_| pacman_does(&["-D", "--asdeps"], &others, None, set, &mut || {}))?; }
         self.mark(&locals(), input, set)
     }
     /// Those the user wants and that are there are marked so, and don't go at the end, whoever has installed them.
@@ -341,7 +342,7 @@ impl Job {
         let own: Vec<String> = own.filter(|i| l.iter().any(|l| l.name == i.name && pacman::is_for_others(l))).map(|i| i.name.clone()).collect();
         if own.is_empty() { return Ok(()); }
         note(&own.iter().map(String::as_str).collect::<Vec<_>>(), false)?;
-        patiently(input, &mut |_| pacman_does(&["-D", "--asexplicit"], &own, None, set))
+        patiently(input, &mut |_| pacman_does(&["-D", "--asexplicit"], &own, None, set, &mut || {}))
     }
     /// Whether what pacman would do now is no more than what was agreed to.
     fn agrees(&self, now: &[Far], l: &[pacman::Local]) -> Result<(), Fail> {
@@ -379,8 +380,27 @@ fn free(input: &mut Input) -> Result<(), Fail> {
     Ok(())
 }
 
+/// How much of what pacman downloads has come. It goes on where it was the last time, and what it says is to come is only the rest.
+struct Load<'a> { v: &'a [(u64, String)], stores: Vec<PathBuf>, /** Its folders for unfinished downloads that were there before. It never uses one again. */ old: Vec<PathBuf>, before: Vec<u64>, told: Instant }
+impl<'a> Load<'a> {
+    fn new(v: &'a [(u64, String)]) -> Self {
+        let stores: Vec<PathBuf> = pacman::setting("CacheDir").into_iter().map(PathBuf::from).collect();
+        Load { v, old: unfinished(&stores), before: there(&stores, v), stores, told: Instant::now() }
+    }
+    fn tell(&mut self) {
+        if self.told.elapsed() < SOON { return; }
+        self.told = Instant::now();
+        let dirs: Vec<PathBuf> = self.stores.iter().cloned().chain(unfinished(&self.stores).into_iter().filter(|d| !self.old.contains(d))).collect();
+        let have: u64 = there(&dirs, self.v).iter().zip(&self.before).zip(self.v).map(|((n, b), l)| n.saturating_sub(*b).min(l.0)).sum();
+        say(&format!("load {have} {}", self.v.iter().map(|l| l.0).sum::<u64>()));
+    }
+}
+fn unfinished(stores: &[PathBuf]) -> Vec<PathBuf> { stores.iter().flat_map(|s| fs::read_dir(s).into_iter().flatten().flatten()).filter(|e| e.file_name().to_string_lossy().starts_with("download-")).map(|e| e.path()).collect() }
+/// How many bytes of each of these are in one of the folders. Unfinished ones have another name.
+fn there(dirs: &[PathBuf], v: &[(u64, String)]) -> Vec<u64> { v.iter().map(|(_, n)| dirs.iter().flat_map(|d| [d.join(n), d.join(format!("{n}.part"))]).filter_map(|p| fs::symlink_metadata(p).ok()).map(|m| m.len()).max().unwrap_or(0)).collect() }
+
 /// Runs pacman, whose words go to stderr in the user's language. With `input` it can be stopped. It has a session of its own, so that it finishes what it has begun whatever becomes of us.
-fn pacman_does(how: &[&str], what: &[String], mut input: Option<&mut Input>, set: Set) -> Result<(), Fail> {
+fn pacman_does(how: &[&str], what: &[String], mut input: Option<&mut Input>, set: Set, tick: &mut dyn FnMut()) -> Result<(), Fail> {
     let (from, to) = io::pipe()?;
     let mut c = bare("/usr/bin/pacman");
     c.args(how).args(["--noconfirm", "--"]).args(what).env("HOME", "/root").env_remove("LC_ALL").envs(set.iter().map(|(k, v)| (*k, v))).current_dir("/").stdout(io::stderr().as_fd().try_clone_to_owned()?).stderr(to);
@@ -389,7 +409,7 @@ fn pacman_does(how: &[&str], what: &[String], mut input: Option<&mut Input>, set
     let mut child = c.spawn()?;
     drop(c);
     let (mut end, mut stopped) = (vec![], false);
-    let ok = attend(&mut child, from, &mut || { stopped |= input.as_mut().is_some_and(|i| i.wants_out()); stopped }, (libc::SIGINT, LATE), &mut |b| { io::stderr().write_all(b).ok(); end.extend_from_slice(b); if end.len() > LONG { end.drain(..LONG / 2); } })?;
+    let ok = attend(&mut child, from, &mut || { stopped |= input.as_mut().is_some_and(|i| i.wants_out()); stopped }, (libc::SIGINT, LATE), &mut |b| { tick(); io::stderr().write_all(b).ok(); end.extend_from_slice(b); if end.len() > LONG { end.drain(..LONG / 2); } })?;
     if stopped { return Err(Fail::Stopped); }
     if ok { Ok(()) } else { Err(failed(&String::from_utf8_lossy(&end), &|domain, s| translated(domain, s))) }
 }
@@ -460,7 +480,7 @@ fn clear(set: Set) {
             if is_left() { return; }
             std::thread::sleep(SOON);
         }
-        if pacman_does(&["-Rn"], &v, None, set).is_err() { return; }
+        if pacman_does(&["-Rn"], &v, None, set, &mut || {}).is_err() { return; }
         for n in &v { say(&format!("gone {n}")); }
     }
     fs::remove_file(f).ok();
@@ -472,6 +492,16 @@ mod tests {
     use crate::pacman::tests::l;
     fn job(s: &str) -> Option<Job> { Job::read(&s.lines().map(str::to_owned).collect::<Vec<_>>()) }
 
+    #[test]
+    fn how_much_has_come() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("download-x");
+        fs::create_dir(&d).unwrap();
+        for (p, n) in [(t.path().join("a"), 8), (t.path().join("b.part"), 5), (d.join("b.part"), 9), (d.join("c"), 7)] { fs::write(p, vec![0; n]).unwrap(); }
+        let v = ["a", "b", "c", "none"].map(|n| (10, n.to_owned()));
+        assert_eq!((there(&[t.path().into()], &v), unfinished(&[t.path().into()])), (vec![8, 5, 0, 0], vec![d.clone()]));
+        assert_eq!(there(&[t.path().into(), d], &v), [8, 9, 7, 0]);
+    }
     #[test]
     fn takes_only_what_is_whole() {
         let sum = "0f".repeat(32);
@@ -504,7 +534,7 @@ mod tests {
     }
     #[test]
     fn no_more_than_was_agreed_to() {
-        let far = |r: &str, l: pacman::Local| Far { item: Item { repo: r.into(), name: l.name.clone(), version: l.version.clone() }, size: 0, local: l };
+        let far = |r: &str, l: pacman::Local| Far { item: Item { repo: r.into(), name: l.name.clone(), version: l.version.clone() }, file: String::new(), size: 0, local: l };
         let j = job("get\nwant own extra a 1-1\nplan extra a 1-1\nplan core b 1-1\ngone local old 1-1").unwrap();
         let (a, b) = (far("extra", l("a", "1-1", &["old"], &[], &[])), far("core", l("b", "1-1", &[], &[], &[])));
         let have = |v: &str| [l("old", v, &[], &[], &[])];

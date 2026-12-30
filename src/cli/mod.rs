@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use simaur::{Built, Fail, Options, Plan, Root, Updates, Verdict};
+use simaur::{Built, Fail, Options, Plan, Root, Step, Updates, Verdict};
 
 use args::{Args, What};
 use user::User;
@@ -194,8 +194,8 @@ impl Run {
             if let Some(u) = &mut self.user { u.is_known(); }
             let had = built.len();
             let log = self.log.as_ref().map(|l| &l.1);
-            let out = &mut |b: &[u8]| { match log { Some(mut l) => l.write_all(b), None => io::stdout().write_all(b).and_then(|()| io::stdout().flush()) }.ok(); };
-            let r = p.build(n, built, &self.o, &STOP, out).and_then(|()| {
+            let tells = &mut |s: Step| if let Step::Says(b) = s { match log { Some(mut l) => l.write_all(b), None => io::stdout().write_all(b).and_then(|()| io::stdout().flush()) }.ok(); };
+            let r = p.build(n, built, &self.o, &STOP, tells).and_then(|()| {
                 for b in &built[had..] { for o in &b.odd { warn(&words::odd(&b.local.name, o)); } }
                 if let Some(a) = p.after(n, built) { note(&tr!("正在安装 {}", "installing {}", a.want.iter().map(|w| w.0.name.as_str()).collect::<Vec<_>>().join(" "))); root.run(&a, &STOP, tell)?; }
                 Ok(())

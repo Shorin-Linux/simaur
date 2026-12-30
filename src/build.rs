@@ -8,9 +8,10 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 use crate::check::{is_name, is_version};
-use crate::jail::{Run, WITH, jail, writes};
+use crate::jail::{Run, WITH, jail, weight, writes};
 use crate::pacman::{Local, clean};
 use crate::plan::{For, Plan, sum_of};
 use crate::process::{Plain, Room, watched};
@@ -27,6 +28,24 @@ pub enum Odd { Replaces(String), Provides(String), Script(Vec<u8>) }
 /// A package that was built: the open file itself, so that nobody can put another one in its place.
 #[derive(Debug)]
 pub struct Built { /** The recipe it's from. */ pub base: String, pub file: File, pub size: u64, pub sum: String, pub local: Local, /** What the recipe hadn't said. */ pub odd: Vec<Odd> }
+/// What there's to tell meanwhile.
+#[derive(Debug)]
+pub enum Step<'a> { /** What's said, without what a terminal would do more with than show it. */ Says(&'a [u8]), /** Its sources are being fetched: how many bytes of them have come, and how many come in a second. How many there are nobody knows. */ Loads { have: u64, speed: u64 }, /** They're all there, and from now on it's built. */ Builds }
+/// How much has come into a folder.
+struct Scale<'a> { d: &'a Path, seen: Instant, before: u64, last: u64, speed: u64 }
+/// How often that's looked at.
+const LOOK: Duration = Duration::from_millis(400);
+impl<'a> Scale<'a> {
+    fn new(d: &'a Path) -> Self { let n = weight(d); Scale { d, seen: Instant::now(), before: n, last: n, speed: 0 } }
+    fn look(&mut self) -> Option<Step<'static>> {
+        let time = self.seen.elapsed();
+        if time < LOOK { return None; }
+        let n = weight(self.d);
+        let now = (n.saturating_sub(self.last) as f64 / time.as_secs_f64()) as u64;
+        (self.seen, self.last, self.speed) = (Instant::now(), n, if self.speed == 0 { now } else { (self.speed * 3 + now) / 4 });
+        Some(Step::Loads { have: n.saturating_sub(self.before), speed: self.speed })
+    }
+}
 /// Another handle for the same file, with a place in it of its own.
 pub fn again(f: &File) -> std::io::Result<File> { File::open(format!("/proc/self/fd/{}", f.as_raw_fd())) }
 
@@ -153,13 +172,13 @@ fn odd(r: &Recipe, l: &Local, info: &str, script: Option<Vec<u8>>) -> Vec<Odd> {
 }
 
 impl Plan {
-    /// Builds the packages of one part, which are added to `built`. All parts before it have to be built already, and if it isn't shut in, they have to be installed. `out` gets all that's said meanwhile, without what a terminal would do more with than show it.
-    pub fn build(&self, n: usize, built: &mut Vec<Built>, o: &Options, stop: &AtomicBool, out: &mut dyn FnMut(&[u8])) -> Result<(), Fail> {
+    /// Builds the packages of one part, which are added to `built`. All parts before it have to be built already, and if it isn't shut in, they have to be installed. Not for root, whom makepkg refuses.
+    pub fn build(&self, n: usize, built: &mut Vec<Built>, o: &Options, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<(), Fail> {
         let part = &self.aur[n];
         if self.sandbox && !o.sandbox { return Err(Fail::Sandbox); }
         let needs = part.recipe.info.needs(&part.names());
         if let Some(p) = self.aur[..n].iter().find(|p| p.packages.iter().any(|q| needs.iter().any(|d| p.recipe.info.serves(&q.0, d)) && !built.iter().any(|b| b.local.name == q.0))) { return Err(Fail::Build { base: part.recipe.base.clone(), why: Why::Needs(p.recipe.base.clone()) }); }
-        let made = make(&part.recipe, &part.names(), built, self.sandbox, o, stop, out);
+        let made = make(&part.recipe, &part.names(), built, self.sandbox, o, stop, tell);
         if stop.load(Relaxed) { return Err(Fail::Stopped); }
         built.extend(made?);
         Ok(())
@@ -167,7 +186,7 @@ impl Plan {
     /// What a package is there for.
     pub fn why(&self, b: &Built) -> For { self.aur.iter().filter(|p| p.recipe.base == b.base).flat_map(|p| &p.packages).find(|n| n.0 == b.local.name).map_or(For::Build, |n| n.1) }
 }
-fn make(r: &Recipe, names: &[&str], built: &[Built], shut: bool, o: &Options, stop: &AtomicBool, out: &mut dyn FnMut(&[u8])) -> Result<Vec<Built>, Fail> {
+fn make(r: &Recipe, names: &[&str], built: &[Built], shut: bool, o: &Options, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Vec<Built>, Fail> {
     let room = Room::new(&o.cache)?;
     let d = room.path();
     for n in ["recipe", "from"] { fs::create_dir(d.join(n))?; }
@@ -176,17 +195,21 @@ fn make(r: &Recipe, names: &[&str], built: &[Built], shut: bool, o: &Options, st
     keys(d, r, shut, &room, stop)?;
     let mut shown = Plain::default();
     let (mut own, mut with) = (vec!["--nocheck"], false);
-    if shut {
-        if r.info.sources().iter().any(|s| s.contains("://")) {
-            let mut ear = Ear::default();
-            let (ok, lost) = Run::new(d, true)?.makepkg(false, true, &["--verifysource", "--skippgpcheck"], stop, &mut |b| { ear.hear(b); out(&shown.pass(b)) })?;
-            if stop.load(Relaxed) { return Err(Fail::Stopped); }
-            if !ok { return Err(failed(&ear.text(), lost, &r.base)); }
-            // It has what it needs of a project, and what's built is what was fetched.
-            own.push("--holdver");
-        }
-        with = lay(d, r.info.needs(names), built)?;
+    let from = d.join("from");
+    let mut loads = r.info.sources().iter().any(|s| s.contains("://")).then(|| Scale::new(&from));
+    if shut && let Some(mut scale) = loads.take() {
+        let mut ear = Ear::default();
+        let (ok, lost) = Run::new(d, true)?.makepkg(false, true, &["--verifysource", "--skippgpcheck"], stop, &mut |b| {
+            if !b.is_empty() { ear.hear(b); tell(Step::Says(&shown.pass(b))); }
+            if let Some(s) = scale.look() { tell(s); }
+        })?;
+        if stop.load(Relaxed) { return Err(Fail::Stopped); }
+        if !ok { return Err(failed(&ear.text(), lost, &r.base)); }
+        // It has what it needs of a project, and what's built is what was fetched.
+        own.push("--holdver");
     }
+    if shut { with = lay(d, r.info.needs(names), built)?; }
+    if loads.is_none() { tell(Step::Builds); }
     let mut net = !shut || wants_network(r);
     let run = loop {
         let run = Run::new(d, shut)?;
@@ -197,7 +220,12 @@ fn make(r: &Recipe, names: &[&str], built: &[Built], shut: bool, o: &Options, st
             // It's to stop for one reason or the other.
             let watch = s.spawn({ let (over, this) = (&over, &this); move || while !over.load(Relaxed) { if stop.load(Relaxed) { this.store(true, Relaxed); } std::thread::park_timeout(std::time::Duration::from_millis(100)); } });
             // Some try again and again before they give up, so that's seen as soon as it's said.
-            let r = run.makepkg(with, net && shut, &own, &this, &mut |b| { if ear.hear(b) && !net { asks = true; this.store(true, Relaxed); } out(&shown.pass(b)) });
+            let r = run.makepkg(with, net && shut, &own, &this, &mut |b| {
+                if !b.is_empty() { if ear.hear(b) && !net { asks = true; this.store(true, Relaxed); } tell(Step::Says(&shown.pass(b))); }
+                // Not shut in, it's all done at once. That's what makepkg says after the last source.
+                if loads.is_some() && String::from_utf8_lossy(b).contains("==> Extracting sources") { loads = None; tell(Step::Builds); }
+                if let Some(s) = loads.as_mut().and_then(Scale::look) { tell(s); }
+            });
             over.store(true, Relaxed);
             watch.thread().unpark();
             r
@@ -223,7 +251,6 @@ mod tests {
     use super::*;
     use crate::recipe::File as Text;
     use crate::recipe::tests::{made, recipe};
-    use std::time::{Duration, Instant};
     #[test]
     fn what_it_says() {
         assert_eq!(["a.tar.gz.sig", "https://a/b.asc?raw=1", "Release.sig::http://a/Release.gpg", "p::git+https://x/p#tag=1?signed", "a.tar", "signed.tar", "x::https://a/b.asc"].map(is_signed), [true, true, true, true, false, false, false]);
@@ -233,6 +260,18 @@ mod tests {
         assert!(!e.hear(b"a\nCould not res") && e.hear(b"olve host") && e.hear(b"\nb") && !e.hear(b"\nc\n"));
         for _ in 0..100 { e.hear(&[b'x'; 9000]); }
         assert!(e.all.len() <= END * 2 + 9000 && !e.hear(b"\n") && e.hear(b"getaddrinfo"));
+    }
+    #[test]
+    fn how_much_has_come() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("before"), [0; 1000]).unwrap();
+        let mut s = Scale::new(t.path());
+        fs::create_dir_all(t.path().join("a.git/objects")).unwrap();
+        fs::write(t.path().join("a.git/objects/pack"), [0; 5000]).unwrap();
+        std::os::unix::fs::symlink("/usr", t.path().join("link")).unwrap();
+        assert!(s.look().is_none());
+        s.seen -= Duration::from_secs(5);
+        assert!(matches!(s.look(), Some(Step::Loads { have: 5000, speed: 900..=1000 })));
     }
     #[test]
     fn what_has_a_network_at_once() {
@@ -285,7 +324,7 @@ mod tests {
         let d = tempfile::tempdir_in(home()).unwrap();
         let o = Options { vaur: false, sandbox: shut, ..Options::new(d.path().join("cache")) };
         let mut log = vec![];
-        let b = make(r, names, before, shut, &o, &AtomicBool::new(false), &mut |b| if log.len() < 1 << 20 { log.extend_from_slice(b) });
+        let b = make(r, names, before, shut, &o, &AtomicBool::new(false), &mut |s| if let Step::Says(b) = s && log.len() < 1 << 20 { log.extend_from_slice(b) });
         // Nothing stays behind of any of them.
         assert_eq!(fs::read_dir(&o.cache).unwrap().count(), 0);
         (b, String::from_utf8_lossy(&log).into_owned())
@@ -370,7 +409,7 @@ package_two-more() { install -Dm644 /dev/null "$pkgdir/usr/share/two-more"; }
             // Nor once it was stopped.
             let stop = AtomicBool::new(false);
             let r = hostile(&format!("{stay}\necho here; sleep 60"), "");
-            let b = make(&r, &["a"], &[], shut, &Options { vaur: false, sandbox: shut, ..Options::new(cache.clone()) }, &stop, &mut |b| if String::from_utf8_lossy(b).lines().any(|l| l == "here") { stop.store(true, Relaxed); });
+            let b = make(&r, &["a"], &[], shut, &Options { vaur: false, sandbox: shut, ..Options::new(cache.clone()) }, &stop, &mut |s| if let Step::Says(b) = s && String::from_utf8_lossy(b).lines().any(|l| l == "here") { stop.store(true, Relaxed); });
             assert!(b.is_err() && left() == 0 && fs::read_dir(&cache).unwrap().count() == 0);
         }
     }
