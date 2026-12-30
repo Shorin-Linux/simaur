@@ -9,7 +9,8 @@ use crate::json::Json;
 use crate::pacman::{self, Local, noted};
 use crate::plan::{Plan, make};
 use crate::process::{Room, run, said};
-use crate::recipe::{Ask, Found, git, is_behind, is_commit};
+use crate::notes::{Note, is_newer};
+use crate::recipe::{Ask, Found, git, is_commit};
 use crate::vaur::Verdict;
 use crate::web::{self, Miss, escape};
 use crate::{Fail, Options, each};
@@ -38,7 +39,7 @@ pub fn updates(o: &Options, stop: &AtomicBool) -> Result<Updates, Fail> {
     let mut u = Updates { vaur: o.vaur, ..Default::default() };
     let mut same = vec![];
     let put = |u: &mut Updates, l: &Local, f: &Found, moving| u.list.push(Update { name: l.name.clone(), old: l.version.clone(), new: f.version.clone(), moving, verdict: f.verdict.clone(), ignored: pacman::is_ignored(&held, &l.name) });
-    for l in own { match found.get(&l.name) { Some(f) if is_behind(&l.version, &f.version) => put(&mut u, l, f, l.name.ends_with(GIT)), Some(f) => same.push((l, f.clone())), None => u.missing.push(l.name.clone()) } }
+    for l in own { match found.get(&l.name) { Some(f) if is_newer(&f.version, l, o) => put(&mut u, l, f, l.name.ends_with(GIT)), Some(f) => same.push((l, f.clone())), None => u.missing.push(l.name.clone()) } }
     for ((l, f), new) in same.iter().zip(moved(&same, &ask)) { if new { put(&mut u, l, f, true); } }
     u.list.sort_by(|a, b| a.name.cmp(&b.name));
     u.missing.sort();
@@ -70,14 +71,17 @@ pub fn moved(v: &[(&Local, Found)], ask: &Ask) -> Vec<bool> {
     v.iter().map(|(l, _)| k.moved.get(&l.name) == Some(&true)).collect()
 }
 fn is_new(l: &Local, v: &[(String, String)], ask: &Ask) -> Option<bool> {
+    // It may have been built since, and wasn't newer.
+    let last_time = Note::of(l, ask.o);
+    let known: Vec<&str> = std::iter::once(&l.version).chain(last_time.as_ref().map(|n| &n.made)).flat_map(|v| commits(v)).collect();
     // It has several of them, or none is in the version: then it's by when the last change was made.
-    if commits(&l.version).next().is_none() {
-        let built: i64 = noted(&l.name, &l.version, "BUILDDATE")?.parse().ok()?;
+    if known.is_empty() {
+        let built: i64 = noted(&l.name, &l.version, "BUILDDATE")?.parse::<i64>().ok()?.max(last_time.map_or(0, |n| n.time));
         return Some(v.iter().take(3).any(|(u, at)| last(u, at, ask).is_some_and(|t| t > built)));
     }
     // One of them is the one that's in the version, mostly the first. There may be more than a hundred.
     let mut asked = false;
-    for (u, at) in v.iter().take(12) { let Some(c) = head(u, at, ask) else { continue }; asked = true; if commits(&l.version).any(|o| c.starts_with(o)) { return Some(false); } }
+    for (u, at) in v.iter().take(12) { let Some(c) = head(u, at, ask) else { continue }; asked = true; if known.iter().any(|o| c.starts_with(o)) { return Some(false); } }
     asked.then_some(true)
 }
 /// What in a version can only be a commit. One that's all digits may be a day as well.

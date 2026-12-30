@@ -79,9 +79,11 @@ impl Run {
         let cache = if root { "/var/cache/simaur".into() } else { var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache"))).ok_or_else(|| usage(tr!("未设置 HOME。", "HOME isn't set.")))?.join("simaur") };
         let log = if a.quiet { Some(log(&cache)?) } else { None };
         let user = if root { Some(User::new(a.user.as_deref()).map_err(|e| { wrong(&e); Over(1) })?) } else { None };
+        // Where root's builds work goes at the end, but this stays.
+        let notes = cache.join("made");
         let mut o = Options::new(user.as_ref().and_then(|u| Some(u.room.as_ref()?.path().to_owned())).unwrap_or(cache));
         (o.asdeps, o.partial, o.history, o.rebuild, o.prefer) = (a.asdeps, a.partial, a.history, a.rebuild, a.prefer.clone());
-        (o.vaur, o.keep_sources) = (!a.no_vaur, a.keep_sources);
+        (o.vaur, o.keep_sources, o.notes) = (!a.no_vaur, a.keep_sources, notes);
         if let Some(u) = &a.aur { o.aur = u.clone(); }
         if let Some(p) = &a.conf { o.settings(p, &STOP).map_err(|f| if f == Fail::Stopped { f.into() } else { usage(tr!("无法读取 {}，或者它的内容无效。", "{} can't be read, or it isn't valid.", p.display())) })?; }
         Ok(Run { a, o, user, me, log })
@@ -232,7 +234,7 @@ impl Run {
             if let Some(u) = &mut self.user { u.is_known(); }
             let had = built.len();
             let log = self.log.as_ref().map(|l| &l.1);
-            let tells = &mut |s: Step| if let Step::Says(b) = s { match log { Some(mut l) => l.write_all(b), None => io::stdout().write_all(b).and_then(|()| io::stdout().flush()) }.ok(); };
+            let tells = &mut |s: Step| match s { Step::Says(b) => { match log { Some(mut l) => l.write_all(b), None => io::stdout().write_all(b).and_then(|()| io::stdout().flush()) }.ok(); } Step::Made(n) => { self.rooted(|| n.keep(&self.o)).ok(); } _ => {} };
             let r = p.build(n, built, &self.o, &STOP, tells).and_then(|()| {
                 for b in &built[had..] { for o in &b.odd { warn(&words::odd(&b.local.name, o)); } }
                 if let Some(a) = p.after(n, built) { note(&tr!("正在安装 {}", "installing {}", a.want.iter().map(|w| w.0.name.as_str()).collect::<Vec<_>>().join(" "))); root.run(&a, &STOP, tell)?; }

@@ -10,6 +10,7 @@ mod history;
 mod info;
 mod jail;
 mod json;
+mod notes;
 mod pacman;
 mod plan;
 mod process;
@@ -30,6 +31,7 @@ pub use fresh::{Update, Updates, updates};
 pub use history::{Change, History, Since};
 pub use info::Info;
 pub use json::Json;
+pub use notes::Note;
 pub use pacman::{Local, clean, locals};
 pub use plan::{Choice, For, Gone, MANY, Offer, Package, Part, Plan};
 pub use process::{Plain, Room};
@@ -42,6 +44,7 @@ pub use versions::compare;
 #[derive(Clone, Debug)]
 pub struct Options {
     /** Where to work. Whatever is in there may be deleted at any time. */ pub cache: PathBuf,
+    /** A file with what recipes made that wasn't what they say, see [`Note`]. It's in the cache unless that doesn't stay. */ pub notes: PathBuf,
     /** Where the AUR is: its interface, its git repositories and its pages, all below this address. It has to begin with `https://`. */ pub aur: String,
     /** Recipes come from VAUR where that has found them harmless, and what it says about the others is told. Otherwise they all come from the AUR. */ pub vaur: bool,
     /** Builds are shut in. */ pub sandbox: bool,
@@ -56,7 +59,7 @@ pub struct Options {
 }
 impl Options {
     /// Shut in if that's possible here.
-    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, rebuild: false, partial: false, prefer: vec![], history: false, keep_sources: false, theirs: String::new(), patience: Patience::default() } }
+    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { notes: cache.join("made"), cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, rebuild: false, partial: false, prefer: vec![], history: false, keep_sources: false, theirs: String::new(), patience: Patience::default() } }
     /// Builds go by what this file says about compiling and packing, which is read as makepkg reads `makepkg.conf`: `MAKEFLAGS`, `NINJAFLAGS`, `CFLAGS`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`, `LTOFLAGS`, `RUSTFLAGS`, `PACKAGER` and `OPTIONS`. Not for root, as it's run by bash.
     pub fn settings(&mut self, file: &std::path::Path, stop: &AtomicBool) -> Result<(), Fail> { self.theirs = jail::theirs(file, stop)?; Ok(()) }
 }

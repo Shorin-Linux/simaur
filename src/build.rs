@@ -12,16 +12,17 @@ use std::time::{Duration, Instant};
 
 use crate::check::{is_name, is_version};
 use crate::jail::{Run, WITH, jail, weight, writes};
-use crate::pacman::{Local, clean};
+use crate::notes::Note;
+use crate::pacman::{Local, clean, installed};
 use crate::plan::{For, Plan, sum_of};
 use crate::process::{Plain, Room, remove, watched};
-use crate::recipe::Recipe;
+use crate::recipe::{Recipe, is_behind};
 use crate::versions::wish;
 use crate::{Fail, Options, web};
 
 /// Why something couldn't be built.
 #[derive(Clone, PartialEq, Debug)]
-pub enum Why { /** What it was built from isn't there any more, or can't be had. */ Sources, /** It isn't what the recipe says, by its sum. */ Sums, /** It can't be told who signed it. */ Signature, /** It was built, but this package isn't among what came out. */ Lacks(String), /** What came out can't be read. */ Package, /** This one, which it's built with, couldn't be built itself. */ Needs(String), /** The rest: it says so itself. */ Failed }
+pub enum Why { /** What it was built from isn't there any more, or can't be had. */ Sources, /** It isn't what the recipe says, by its sum. */ Sums, /** It can't be told who signed it. */ Signature, /** It was built, but this package isn't among what came out. */ Lacks(String), /** What came out is older than what's installed. A project may have been put back, or its version is made up anew. */ Older { name: String, made: String, has: String }, /** What came out can't be read. */ Package, /** This one, which it's built with, couldn't be built itself. */ Needs(String), /** The rest: it says so itself. */ Failed }
 /// Something about a package that only shows once it's built: that it takes something's place or passes for it, or a script that root runs and that none of the recipe's files is.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Odd { Replaces(String), Provides(String), Script(Vec<u8>) }
@@ -30,7 +31,7 @@ pub enum Odd { Replaces(String), Provides(String), Script(Vec<u8>) }
 pub struct Built { /** The recipe it's from. */ pub base: String, pub file: File, pub size: u64, pub sum: String, pub local: Local, /** What the recipe hadn't said. */ pub odd: Vec<Odd> }
 /// What there's to tell meanwhile.
 #[derive(Debug)]
-pub enum Step<'a> { /** What's said, without what a terminal would do more with than show it. */ Says(&'a [u8]), /** Its sources are being fetched: how many bytes of them have come, and how many come in a second. How many there are nobody knows. */ Loads { have: u64, speed: u64 }, /** They're all there, and from now on it's built. */ Builds }
+pub enum Step<'a> { /** What's said, without what a terminal would do more with than show it. */ Says(&'a [u8]), /** Its sources are being fetched: how many bytes of them have come, and how many come in a second. How many there are nobody knows. */ Loads { have: u64, speed: u64 }, /** They're all there, and from now on it's built. */ Builds, /** What came out is less than its recipe says or than what's installed. If that's kept, it isn't taken for something new the next time. */ Made(Note) }
 /// How much has come into a folder.
 struct Scale<'a> { d: &'a Path, seen: Instant, before: u64, last: u64, speed: u64 }
 /// How often that's looked at.
@@ -180,7 +181,15 @@ impl Plan {
         if let Some(p) = self.aur[..n].iter().find(|p| p.packages.iter().any(|q| needs.iter().any(|d| p.recipe.info.serves(&q.0, d)) && !built.iter().any(|b| b.local.name == q.0))) { return Err(Fail::Build { base: part.recipe.base.clone(), why: Why::Needs(p.recipe.base.clone()) }); }
         let made = make(&part.recipe, &part.names(), built, &Options { sandbox: self.sandbox, ..o.clone() }, stop, tell);
         if stop.load(Relaxed) { return Err(Fail::Stopped); }
-        built.extend(made?);
+        let (made, said, mut old) = (made?, &part.recipe.info.version, None);
+        for (b, why) in made.iter().map(|b| (b, self.why(b))).filter(|b| b.1 != For::Build) {
+            let (v, has) = (&b.local.version, installed(&b.local.name).filter(|h| is_behind(&b.local.version, h)));
+            if has.is_some() || is_behind(v, said) { tell(Step::Made(Note::now(&b.local.name, said, v))); }
+            // Nothing goes back to an older version unless it's to be built whatever it is.
+            if let Some(has) = has && !(self.rebuild && why == For::Asked) { old.get_or_insert(Why::Older { name: b.local.name.clone(), made: v.clone(), has }); }
+        }
+        if let Some(why) = old { return Err(Fail::Build { base: part.recipe.base.clone(), why }); }
+        built.extend(made);
         Ok(())
     }
     /// What a package is there for.

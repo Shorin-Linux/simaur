@@ -105,7 +105,7 @@ simaur updates
 simaur update
 ```
 
-`simaur updates` 只列出可更新的软件包，`simaur update` 更新它们。如果某个软件包无法更新，例如找不到新版本需要的依赖，simaur 会跳过它，更新其他软件包，最后列出跳过的软件包和原因。两者都会检查 `-git` 软件包的上游是否有新的提交。`pacman.conf` 中 `IgnorePkg` 列出的软件包不会更新。
+`simaur updates` 只列出可更新的软件包，`simaur update` 更新它们。如果某个软件包无法更新，例如找不到新版本需要的依赖，simaur 会跳过它，更新其他软件包，最后列出跳过的软件包和原因。两者都会检查 `-git` 软件包的上游是否有新的提交。如果上游撤回了提交，构建出的版本可能低于已安装的版本。这时 simaur 保留已安装的版本，退出代码为 8，并且在上游或者构建文件改变之前不再重新构建它。如果你仍然希望安装较旧的版本，请使用 `simaur install --rebuild`。`pacman.conf` 中 `IgnorePkg` 列出的软件包不会更新。
 
 软件库中的软件包请使用 `pacman -Syu` 更新。请先更新软件库中的软件包，再运行 `simaur update`，因为新版本的 AUR 软件包是用已安装的库构建的。
 
@@ -213,7 +213,7 @@ simaur install --yes --user shorin downgrade
 | 5 | 软件包被 VAUR 判定为不安全，并且没有使用 `--unsafe` 指定 |
 | 6 | 找不到依赖，或者与其他软件包冲突 |
 | 7 | 网络错误 |
-| 8 | 有软件包构建失败，可以安装的其他软件包已安装 |
+| 8 | 有软件包构建失败，或者构建出的版本低于已安装的版本。可以安装的其他软件包已安装 |
 | 9 | 未取得 root 权限 |
 | 10 | pacman 的数据库已被锁定，并且没有正在运行的 pacman |
 | 11 | 磁盘空间不足 |
@@ -228,5 +228,6 @@ simaur install --yes --user shorin downgrade
 ## 文件
 
 - `~/.cache/simaur`：缓存目录，使用环境变量 `XDG_CACHE_HOME` 可以更改位置。以 root 身份运行时，缓存目录是 `/var/cache/simaur`。simaur 没有运行时，你可以随时删除它。如果 simaur 被强制终止，它会在下一次运行时清理留下的工作目录。
+- `~/.cache/simaur/made`：记录构建出的版本低于构建文件或者已安装版本的软件包，这样 simaur 不会重复构建它们。以 root 身份运行时，它是 `/var/cache/simaur/made`。
 - `~/.cache/simaur/sources`、`~/.cache/simaur/sources-open`：使用 `--keep-sources` 时保留的源文件，分别用于在沙盒中和沙盒外构建的软件包。
 - `/var/cache/simaur/tools`：记录只为构建而安装的软件包。如果安装中途断电，simaur 下一次安装软件包时会移除它们。

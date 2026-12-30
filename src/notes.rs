@@ -1,0 +1,63 @@
+//! What a recipe made last time, if that was less than it says or than what's there. Otherwise the same would look like something newer again and again, as only building it shows what comes out.
+
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::SystemTime;
+
+use crate::Options;
+use crate::check::{is_name, is_version};
+use crate::pacman::Local;
+use crate::recipe::is_behind;
+
+/// That a package was built and which version that gave.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Note { pub name: String, /** The version its recipe has. */ pub said: String, /** The one it made. */ pub made: String, /** When, in seconds. */ pub time: i64 }
+impl Note {
+    pub(crate) fn now(name: &str, said: &str, made: &str) -> Note { Note { name: name.into(), said: said.into(), made: made.into(), time: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) } }
+    /// Remembers it in [`Options::notes`], in the place of what was there about this package. Whoever may write there has to do it.
+    pub fn keep(&self, o: &Options) -> io::Result<()> {
+        let mut v = read(&o.notes);
+        v.retain(|n| n.name != self.name && crate::pacman::installed(&n.name).is_some());
+        v.push(self.clone());
+        if let Some(d) = o.notes.parent() { fs::create_dir_all(d)?; }
+        let new = o.notes.with_extension(std::process::id().to_string());
+        let mut f = fs::File::create(&new)?;
+        for n in &v { writeln!(f, "{} {} {} {}", n.name, n.said, n.made, n.time)?; }
+        // Root's may be read by whoever builds.
+        f.set_permissions(fs::Permissions::from_mode(0o644))?;
+        fs::rename(new, &o.notes)
+    }
+    /// What's known about this one, if that's still of use: the installed one is at least as new.
+    pub(crate) fn of(l: &Local, o: &Options) -> Option<Note> { read(&o.notes).into_iter().find(|n| n.name == l.name && !is_behind(&l.version, &n.made)) }
+}
+fn read(p: &Path) -> Vec<Note> {
+    fs::read_to_string(p).unwrap_or_default().lines().filter_map(|l| {
+        let [name, said, made, time] = l.split(' ').collect::<Vec<_>>()[..] else { return None };
+        (is_name(name) && is_version(said) && is_version(made)).then_some(())?;
+        Some(Note { name: name.into(), said: said.into(), made: made.into(), time: time.parse().ok()? })
+    }).collect()
+}
+/// Whether a recipe of this version makes something newer than what's there, as far as anybody knows.
+pub fn is_newer(said: &str, l: &Local, o: &Options) -> bool { is_behind(&l.version, said) && Note::of(l, o).is_none_or(|n| n.said != said) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pacman::tests::l;
+    #[test]
+    fn what_was_built_before() {
+        let t = tempfile::tempdir().unwrap();
+        let o = Options { notes: t.path().join("a/made"), ..Options::new(t.path().into()) };
+        let a = |v: &str| l("a", v, &[], &[], &[]);
+        assert!(is_newer("7-1", &a("1-1"), &o) && !is_newer("1-1", &a("1-1"), &o));
+        Note::now("a", "7-1", "1-1").keep(&o).unwrap();
+        // It would only give the same once more, until the recipe is another one or what's there is older than that.
+        assert!(!is_newer("7-1", &a("1-1"), &o) && !is_newer("7-1", &a("2-1"), &o) && is_newer("7-2", &a("1-1"), &o) && is_newer("7-1", &a("0-1"), &o) && is_newer("7-1", &l("b", "1-1", &[], &[], &[]), &o));
+        Note::now("a", "8-1", "2-1").keep(&o).unwrap();
+        assert_eq!((read(&o.notes).len(), Note::of(&a("2-1"), &o).unwrap().said), (1, "8-1".into()));
+        fs::write(&o.notes, "a 1-1 2-1\n-a 1-1 1-1 5\na 1-1 1-1 x\n\na 3-1 1-1 5\n").unwrap();
+        assert_eq!(read(&o.notes), [Note { name: "a".into(), said: "3-1".into(), made: "1-1".into(), time: 5 }]);
+    }
+}

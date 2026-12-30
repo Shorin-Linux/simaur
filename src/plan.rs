@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use crate::build::Built;
 use crate::check::{Item, is_name, is_sum};
 use crate::json::Json;
+use crate::notes::is_newer;
 use crate::pacman::{self, Local, clean, is_against, is_need};
 use crate::process::{Room, at, command};
 use crate::recipe::{self, Ask, Found, Recipe, is_behind, is_commit};
@@ -199,7 +200,7 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     let mut old = vec![];
     for n in rest {
         match (found.remove(&n), have(&n)) {
-            (Some(f), Some(l)) if !w.renew && !p.rebuild && !is_behind(&l.version, &f.version) => old.push((l, f)),
+            (Some(f), Some(l)) if !w.renew && !p.rebuild && !is_newer(&f.version, l, ask.o) => old.push((l, f)),
             (Some(f), _) => far.push(f),
             (None, Some(l)) => { p.current.push(as_it_is(l)); if miss.is_some() { p.unchecked.push(n); } }
             (None, None) => asked.push(n),
@@ -403,8 +404,9 @@ impl Plan {
         // What those need to run and was built as well comes along.
         let mut i = 0;
         while i < now.len() { for b in &built { if !now.iter().any(|n| std::ptr::eq(*n, *b)) && now[i].local.depends.iter().any(|d| b.local.serves(d)) { now.push(b); } } i += 1; }
-        // Nothing goes back to an older version on its own.
-        now.retain(|b| self.rebuild && self.why(b) == For::Asked || l.iter().find(|l| l.name == b.local.name).is_none_or(|l| is_behind(&l.version, &b.local.version)));
+        // Nothing goes back to an older version on its own. What's made from the last state of a project may have changed without a new one.
+        let moves = |b: &Built| self.aur.iter().any(|p| p.recipe.base == b.base && p.recipe.is_moving());
+        now.retain(|b| self.rebuild && self.why(b) == For::Asked || l.iter().find(|l| l.name == b.local.name).is_none_or(|l| is_behind(&l.version, &b.local.version) || l.version == b.local.version && self.why(b) == For::Asked && moves(b)));
         // What isn't there yet, whether it's still to be built or couldn't be.
         let later: Vec<Local> = self.aur.iter().flat_map(|p| p.packages.iter().filter(|q| !built.iter().any(|b| b.local.name == q.0)).map(|q| p.recipe.info.as_local(&q.0))).collect();
         let keep = together(&now.iter().map(|b| &b.local).collect::<Vec<_>>(), &later, l);

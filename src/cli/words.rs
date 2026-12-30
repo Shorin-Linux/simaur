@@ -43,7 +43,7 @@ pub fn failed(f: &Fail) -> String {
         Fail::Server(s) => tr!("{s} 未返回有效内容，请稍后重试。", "{s} didn't return anything valid. Try again later."),
         Fail::Build { base, why } => match why {
             Why::Sources => tr!("无法下载 {base} 的源文件。", "couldn't download the sources of {base}."), Why::Sums => tr!("{base} 的源文件与校验值不符。", "the sources of {base} don't match their checksums."),
-            Why::Signature => tr!("无法验证 {base} 的源文件签名。", "couldn't verify the signatures of {base}'s sources."), Why::Lacks(n) => tr!("构建 {base} 后未生成软件包 {n}。", "building {base} didn't produce the package {n}."),
+            Why::Signature => tr!("无法验证 {base} 的源文件签名。", "couldn't verify the signatures of {base}'s sources."), Why::Older { name, made, has } => tr!("构建出的 {name} 版本为 {made}，低于已安装的版本 {has}，因此未安装。", "{name} was built as {made}, which is older than the installed {has}, so it wasn't installed."), Why::Lacks(n) => tr!("构建 {base} 后未生成软件包 {n}。", "building {base} didn't produce the package {n}."),
             Why::Package => tr!("{base} 生成的软件包无效。", "the package built from {base} is invalid."), Why::Needs(n) => tr!("未构建 {base}，因为它的依赖 {n} 构建失败。", "didn't build {base}, as its dependency {n} failed to build."), Why::Failed => tr!("构建 {base} 失败。", "failed to build {base}."),
         },
         Fail::Sandbox => tr!("沙盒不可用，请安装 bubblewrap，并确认系统允许普通用户使用命名空间。", "no sandbox available. Install bubblewrap, and make sure that users may create namespaces."),
