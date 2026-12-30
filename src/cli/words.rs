@@ -21,7 +21,7 @@ pub(crate) use tr;
 /// How the command ends, in numbers that stay the same.
 pub fn code(f: &Fail) -> u8 {
     match f {
-        Fail::Missing(_) => 4, Fail::Unsafe(_) => 5, Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks(_) | Fail::Files => 6, Fail::Offline | Fail::Server(_) => 7, Fail::Build { .. } => 8,
+        Fail::Missing(_) => 4, Fail::Unsafe(_) => 5, Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks { .. } | Fail::Files => 6, Fail::Offline | Fail::Server(_) => 7, Fail::Build { .. } => 8,
         Fail::Root => 9, Fail::Locked => 10, Fail::Space => 11, Fail::Changed => 12, Fail::Outdated(_) => 13, Fail::Sandbox => 14, Fail::Recipe(_) => 15, Fail::Removes { .. } => 16, Fail::Stopped => 130, Fail::Many | Fail::Lost | Fail::Other(_) => 1,
     }
 }
@@ -38,7 +38,7 @@ pub fn failed(f: &Fail) -> String {
         Fail::Cycle(v) => tr!("以下软件包存在循环依赖，无法构建：{}", "these packages depend on each other and can't be built: {}", all(v)),
         Fail::Arch(n) => tr!("{n} 不支持当前的处理器架构。", "{n} doesn't support this architecture."),
         Fail::Conflict(a, b) => tr!("{a} 与 {b} 冲突，不能同时安装。", "{a} and {b} are in conflict and can't be installed together."),
-        Fail::Breaks(v) => tr!("安装会破坏以下已安装软件包的依赖：{}", "installing would break the dependencies of: {}", all(v)),
+        Fail::Breaks { broken: v, .. } => tr!("安装会破坏以下已安装软件包的依赖：{}", "installing would break the dependencies of: {}", all(v)),
         Fail::Removes { by, gone } => tr!("安装 {by} 需要移除已安装的 {}。使用 --replace 可以允许移除。", "installing {by} would remove {}, which is installed. Use --replace to allow that.", all(gone)),
         Fail::Outdated(_) => tr!("需要先更新系统，请运行 pacman -Syu。", "the system has to be updated first. Run pacman -Syu."),
         Fail::Recipe(b) => tr!("{b} 的构建文件无效。", "the build files of {b} are invalid."),

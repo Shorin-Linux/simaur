@@ -4,11 +4,13 @@ use std::collections::HashMap;
 
 use crate::check::{is_name, is_version};
 use crate::pacman::Local;
-use crate::versions::fits;
+use crate::versions::{fits, wish};
 
 /// The processor recipes are for, besides "any".
 pub const MACHINE: &str = std::env::consts::ARCH;
 const GIT: &str = "git+";
+/// What's built with these gets half of itself from the network then.
+const FETCHERS: [&str; 13] = ["npm", "pnpm", "yarn", "nodejs", "corepack", "cargo", "rust", "rustup", "go", "dotnet-sdk", "fvm", "maven", "gradle"];
 
 type Keys = HashMap<String, Vec<String>>;
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -18,7 +20,7 @@ impl Info {
         let mut i = Info::default();
         // Some are written on Windows.
         for l in s.lines() {
-            let Some((k, v)) = l.split_once('=').map(|(k, v)| (k.trim(), v.trim())).filter(|(k, _)| !k.starts_with('#')) else { continue };
+            let Some((k, v)) = l.split_once('=').map(|(k, v)| (k.trim_ascii(), v.trim_ascii())).filter(|(k, _)| !k.starts_with('#')) else { continue };
             match k {
                 "pkgbase" => i.base = v.into(),
                 "pkgname" => i.each.push((v.into(), HashMap::new())),
@@ -50,6 +52,8 @@ impl Info {
         if self.sources().iter().any(|s| s.contains(GIT)) && !v.iter().any(|t| t == "git") { v.push("git".into()); }
         v
     }
+    /// The first of these that gets what it wants from the network by itself while building.
+    pub fn fetcher(&self) -> Option<String> { self.tools().into_iter().find(|t| FETCHERS.contains(&wish(t).0)) }
     /// What has to be there to build and run these.
     pub fn needs(&self, names: &[&str]) -> Vec<String> { names.iter().flat_map(|n| self.of(n, "depends")).chain(self.tools()).collect() }
     pub fn sources(&self) -> Vec<String> { self.whole("source") }

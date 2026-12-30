@@ -113,11 +113,11 @@
 | 字段 | 含义 |
 |---|---|
 | `count` | 提交总数 |
-| `changes` | 全部提交，最新的在前，最多 1000 个。`time` 是 Unix 时间，单位为秒 |
+| `changes` | 全部提交，最新的在前。`time` 是 Unix 时间，单位为秒 |
 | `recent` | 最近 3 个提交的说明和改动，最多 48 KiB |
 | `since` | 与已安装版本相比的改动，最多 48 KiB，`cut` 表示后面的内容已省略。如果软件包没有安装、没有改动或者无法确定，它就是 `null` |
 | `sure` | 历史中有已安装的版本。如果为 `false`，`diff` 就从构建已安装的软件包之前的最后一个提交开始 |
-| `about` | AUR 返回的软件包信息，字段由 [AUR 的接口](https://aur.archlinux.org/rpc/swagger)决定。如果无法连接 AUR，它就是 `null` |
+| `about` | 软件包信息，字段由 [AUR 的接口](https://aur.archlinux.org/rpc/swagger)决定。它来自 AUR，如果没有等待 AUR 的回答或者无法连接 AUR，就来自 VAUR，其中还有判定的字段。两者都没有返回时，它就是 `null` |
 
 历史来自 `url` 中的仓库。VAUR 的仓库只包含它收录之后的提交。`plan.json` 不包含这些内容，它们也不影响 `id`。
 

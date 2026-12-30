@@ -11,7 +11,7 @@ use crate::pacman::{self, clean, noted};
 use crate::process::begins;
 use crate::recipe::{git, is_commit};
 
-/// As much is read of the list of all changes and of what the recipe said at each, and as many of them are handed out.
+/// As much is read of the list of all changes, and of what the recipe said at as many of them.
 const PAST: usize = 2 << 20;
 const INFOS: usize = 8 << 20;
 const CHANGES: usize = 1000;
@@ -26,20 +26,20 @@ pub struct Change { pub id: String, /** In seconds since 1970, as its author say
 /// What's different from what's installed.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Since { pub version: String, /** The recipe had that version then. Otherwise it's only the last state before that was built. */ pub sure: bool, pub diff: String, /** There's more than that. */ pub cut: bool }
-#[derive(Clone, PartialEq, Debug)]
-pub struct History { /** How many changes there are. */ pub count: usize, /** The last ones first, and not all if there are very many. */ pub changes: Vec<Change>, /** The last few, with what each has changed. */ pub recent: String, /** None if nothing of it is installed, if nothing has changed, or if it can't be told. */ pub since: Option<Since> }
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct History { /** The last ones first. */ pub changes: Vec<Change>, /** The last few, with what each has changed. */ pub recent: String, /** None if nothing of it is installed, if nothing has changed, or if it can't be told. */ pub since: Option<Since> }
 impl History {
     /// Of the repository in that folder, up to one state.
     pub fn read(d: &Path, at: &str, info: &Info, stop: &AtomicBool) -> History {
         let all = changes(d, at, stop);
         let recent = begins(git(d, &["log", "--no-show-signature", "-n", LAST, "-p"]).args(PLAIN).args(["--format=commit %H%nAuthor: %an <%ae>%nDate: %aI%n%n    %s%n", at, "--"]), stop, HERE, DIFF);
         let since = info.packages().find_map(|n| Some((n, pacman::installed(n)?))).and_then(|(n, v)| since(d, at, &all, &v, noted(n, &v, "BUILDDATE").and_then(|t| t.parse().ok()).unwrap_or(0), stop));
-        History { count: all.len(), recent: String::from_utf8_lossy(&recent).into_owned(), since, changes: all.into_iter().take(CHANGES).collect() }
+        History { recent: String::from_utf8_lossy(&recent).into_owned(), since, changes: all }
     }
     pub fn json(&self) -> Json {
         let changes: Vec<Json> = self.changes.iter().map(|c| [("id", (&c.id).into()), ("time", Json::Number(c.time as f64)), ("name", (&c.name).into()), ("mail", (&c.mail).into()), ("subject", (&c.subject).into())].into()).collect();
         let since = self.since.as_ref().map_or(Json::Null, |s| [("version", (&s.version).into()), ("sure", s.sure.into()), ("diff", (&s.diff).into()), ("cut", s.cut.into())].into());
-        [("count", (self.count as u64).into()), ("changes", changes.into()), ("recent", (&self.recent).into()), ("since", since)].into()
+        [("count", (self.changes.len() as u64).into()), ("changes", changes.into()), ("recent", (&self.recent).into()), ("since", since)].into()
     }
 }
 fn changes(d: &Path, at: &str, stop: &AtomicBool) -> Vec<Change> {
@@ -86,7 +86,7 @@ mod tests {
         let o = Command::new("sh").args(["-ec", &(all + " && git clone -q --bare . ../r.git")]).current_dir(&w).env("HOME", t.path()).env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         let h = History::read(&d, "HEAD", &Info::read("pkgbase = a-b\npkgver = 1\npkgrel = 1\npkgname = no-such-package-here").unwrap(), &stop);
-        assert_eq!((h.count, h.changes[0].subject.as_str(), h.changes[4].time, h.recent.matches("\ncommit ").count(), h.recent.contains("+three"), h.recent.contains("+two"), h.since.is_none()), (5, "five", 1_000_000_000, 2, true, false, true));
+        assert_eq!((h.changes.len(), h.changes[0].subject.as_str(), h.changes[4].time, h.recent.matches("\ncommit ").count(), h.recent.contains("+three"), h.recent.contains("+two"), h.since.is_none()), (5, "five", 1_000_000_000, 2, true, false, true));
         let of = |v: &str, built: i64| since(&d, "HEAD", &h.changes, v, built, &stop).map(|s| (s.sure, s.cut, s.diff.lines().filter(|l| l.starts_with('+') && !l.contains("pkg") && !l.starts_with("+++")).map(|l| l[1..].to_owned()).collect::<Vec<_>>().join(" ")));
         assert_eq!((of("3-1", 0), of("2-1", 0), of("1-1", 0)), (Some((true, false, "five".into())), Some((true, false, "three four five".into())), Some((true, false, "two three four five".into()))));
         // It's what's there already, or nobody knows what it was.

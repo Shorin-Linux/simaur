@@ -8,6 +8,8 @@ Usage:
   simaur updates                 list the AUR packages that can be updated
   simaur update                  update the AUR packages
 
+If both have a package of that name, it's installed from the repository. Use aur/NAME for the AUR's.
+
 Options:
   -y, --yes                      install without asking
   -q, --quiet                    write the output of pacman and makepkg to a log

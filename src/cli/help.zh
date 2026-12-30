@@ -8,6 +8,8 @@ simaur：从 AUR 和软件库安装软件包
   simaur updates               列出可更新的 AUR 软件包
   simaur update                更新 AUR 软件包
 
+软件库和 AUR 中有同名的软件包时，安装软件库中的那一个。使用 aur/名称 指定 AUR 中的那一个。
+
 选项：
   -y, --yes                    不询问，直接安装
   -q, --quiet                  将 pacman 和 makepkg 的输出写入日志

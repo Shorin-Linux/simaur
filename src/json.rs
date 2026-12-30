@@ -67,6 +67,9 @@ fn value(s: &mut &str, deep: u8) -> Option<Json> {
 }
 fn word(s: &mut &str) -> Option<String> {
     let r = s.strip_prefix('"')?;
+    // Nearly all of them are as they are.
+    let end = r.bytes().position(|b| matches!(b, b'"' | b'\\'))?;
+    if r.as_bytes()[end] == b'"' { *s = &r[end + 1..]; return Some(r[..end].into()); }
     let (mut out, mut i) = (String::new(), r.char_indices());
     while let Some((at, c)) = i.next() {
         match c {

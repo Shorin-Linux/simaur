@@ -31,6 +31,13 @@ add('z-same-git', p('z-same-git', 'install -Dm644 "$srcdir/same/a" "$pkgdir/usr/
 P
 HAS=z-same-git t "the first one" 0 $I z-same-git; b=$(since z-same-git); sleep 1.1; more "commit(R + '/codework/same', {'a': '2'}, R + '/code/same.git')"
 SAYS="installed: z-same-git" t "the new state is installed" 0 simaur update --yes; is "it's the new one" "$(cat /usr/share/z-same-git/a)" 2; [ "$b" != "$(since z-same-git)" ] || { bad=$((bad + 1)); echo "WRONG it wasn't installed"; }; SAYS="up to date" t "that's it" 0 simaur update --yes
+aur <<'P'
+commit(R + '/codework/bare', {'a': '1'}, R + '/code/bare.git')
+add('z-bare-git', p('z-bare-git', 'install -Dm644 "$srcdir/bare/a" "$pkgdir/usr/share/z-bare-git/a"', ver='5', more='source=(git+https://code.example.org/bare.git)\nsha256sums=(SKIP)'))
+P
+HAS=z-bare-git t "one whose recipe doesn't even look" 0 $I z-bare-git; SAYS="up to date" NEVER="building" t "once is enough" 0 $I z-bare-git; sleep 1.1; more "commit(R + '/codework/bare', {'a': '2'}, R + '/code/bare.git')"
+SAYS="installed: z-bare-git" t "the new state is installed" 0 simaur update --yes; is "it's the new one" "$(cat /usr/share/z-bare-git/a)" 2; SAYS="up to date" t "that's it" 0 simaur update --yes
+sleep 1.1; more "commit(R + '/codework/bare', {'a': '3'}, R + '/code/bare.git')"; SAYS="installed: z-bare-git" t "nor does it take an update" 0 $I z-bare-git; is "it's the third one" "$(cat /usr/share/z-bare-git/a)" 3
 echo "--- a recipe that promises more than it makes"
 aur <<'P'
 add('z-ver', p('z-ver', ver='1'), srcinfo="pkgbase = z-ver\n\tpkgver = 7\n\tpkgrel = 1\n\tarch = any\n\npkgname = z-ver\n")

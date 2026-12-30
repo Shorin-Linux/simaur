@@ -122,7 +122,7 @@ fn say_why(f: &Fail) -> String {
     let words = |v: &[String]| v.iter().map(|w| format!(" {w}")).collect::<String>();
     match f {
         Fail::Locked => "locked".into(), Fail::Space => "space".into(), Fail::Stopped => "stopped".into(), Fail::Changed => "changed".into(), Fail::Offline => "offline".into(), Fail::Files => "files".into(),
-        Fail::Outdated(v) => format!("outdated{}", words(v)), Fail::Breaks(v) => format!("breaks{}", words(v)), Fail::Needs { what, by } => format!("needs {what} {by}"), Fail::Conflict(a, b) => format!("conflict {a} {b}"), Fail::Other(s) => format!("other {}", clean(s)), f => format!("other {f:?}"),
+        Fail::Outdated(v) => format!("outdated{}", words(v)), Fail::Breaks { broken, .. } => format!("breaks{}", words(broken)), Fail::Needs { what, by } => format!("needs {what} {by}"), Fail::Conflict(a, b) => format!("conflict {a} {b}"), Fail::Other(s) => format!("other {}", clean(s)), f => format!("other {f:?}"),
     }
 }
 fn said(l: &str) -> Fail {
@@ -131,7 +131,7 @@ fn said(l: &str) -> Fail {
     let two = || { let mut w = words().into_iter(); (w.next().unwrap_or_default(), w.next().unwrap_or_default()) };
     match k {
         "locked" => Fail::Locked, "space" => Fail::Space, "stopped" => Fail::Stopped, "changed" => Fail::Changed, "offline" => Fail::Offline, "files" => Fail::Files,
-        "outdated" => Fail::Outdated(words()), "breaks" => Fail::Breaks(words()), "needs" => { let (what, by) = two(); Fail::Needs { what, by } } "conflict" => { let (a, b) = two(); Fail::Conflict(a, b) } _ => Fail::Other(clean(rest)),
+        "outdated" => Fail::Outdated(words()), "breaks" => Fail::Breaks { broken: words(), gone: vec![] }, "needs" => { let (what, by) = two(); Fail::Needs { what, by } } "conflict" => { let (a, b) = two(); Fail::Conflict(a, b) } _ => Fail::Other(clean(rest)),
     }
 }
 impl Action<'_> {
@@ -538,7 +538,7 @@ mod tests {
         let a = Action { mark: vec![(d, Reason::Other)], want: vec![(item("a"), Reason::Aside), (item("b"), Reason::Own)], files: vec![], plan: vec![item("a"), item("b")], gone: vec![Gone { name: "c".into(), version: "2".into(), by: "a".into(), automatic: false }] };
         let lines: Vec<String> = a.write().lines().filter(|l| *l != "go").map(str::to_owned).collect();
         assert_eq!(Job::read(&lines), Some(Job { mark: a.mark, want: a.want, files: vec![], plan: a.plan, gone: vec![Item { repo: "local".into(), name: "c".into(), version: "2".into() }] }));
-        for f in [Fail::Locked, Fail::Space, Fail::Stopped, Fail::Changed, Fail::Offline, Fail::Files, Fail::Outdated(vec!["a".into(), "b".into()]), Fail::Breaks(vec!["a".into()]), Fail::Needs { what: "a>=1".into(), by: "b".into() }, Fail::Other("what is this".into()), Fail::Conflict("a".into(), "b".into())] { assert_eq!(said(&say_why(&f)), f); }
+        for f in [Fail::Locked, Fail::Space, Fail::Stopped, Fail::Changed, Fail::Offline, Fail::Files, Fail::Outdated(vec!["a".into(), "b".into()]), Fail::Breaks { broken: vec!["a".into()], gone: vec![] }, Fail::Needs { what: "a>=1".into(), by: "b".into() }, Fail::Other("what is this".into()), Fail::Conflict("a".into(), "b".into())] { assert_eq!(said(&say_why(&f)), f); }
     }
     #[test]
     fn nobody_waits_for_who_asks() {

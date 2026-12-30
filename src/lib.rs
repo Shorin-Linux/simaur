@@ -21,13 +21,14 @@ mod versions;
 mod web;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use vaur::Patience;
 
-pub use build::{Built, Odd, Step, Why};
+pub use build::{Built, Odd, Step, Why, does_more};
 pub use check::Item;
-pub use fresh::{Update, Updates, updates};
+pub use fresh::{State, Update, Updates, commit, states, updates};
 pub use history::{Change, History, Since};
 pub use info::Info;
 pub use json::Json;
@@ -35,12 +36,12 @@ pub use notes::Note;
 pub use pacman::{Local, clean, locals};
 pub use plan::{Choice, For, Gone, MANY, Offer, Package, Part, Plan};
 pub use process::{Plain, Room};
-pub use recipe::{File, Recipe, is_address};
+pub use recipe::{File, Recipe, is_address, recipes};
 pub use root::{Action, Reason, Root, Told, serve};
 pub use vaur::Verdict;
-pub use versions::compare;
+pub use versions::{compare, fits, wish};
 
-/// How it's to be done. Each run needs new ones: once VAUR has failed, nobody with these or a copy of them asks it any more.
+/// How it's to be done. Each run needs new ones: once VAUR has failed, nobody with these or a copy of them asks it any more. Several that follow each other may be made from the same ones with [`Options::again`].
 #[derive(Clone, Debug)]
 pub struct Options {
     /** Where to work. Whatever is in there may be deleted at any time. */ pub cache: PathBuf,
@@ -53,14 +54,18 @@ pub struct Options {
     /** What can't be installed is left out, and the rest is planned without it. */ pub partial: bool,
     /** Nothing that's installed goes because a new one can't be there together with it. That's `Removes` then, but for what's [`Gone::automatic`]. */ pub keeps: bool,
     /** Of several that provide what something else needs, these are taken, whatever pacman or the votes would say. */ pub prefer: Vec<String>,
-    /** Recipes come with what they were before, and with all the AUR says about them. That's for whoever looks through them, and takes longer. */ pub history: bool,
+    /** What else in the repositories provides something is looked for as well, for whoever shows [`Plan::choices`]. That takes longer. */ pub choices: bool,
+    /** Recipes come with what they were before, and with all the AUR says about them, or VAUR if the AUR wasn't waited for. That's for whoever looks through them, and takes longer. */ pub history: bool,
+    /** Recipes the caller has already, which somebody may have read. They're taken as they are, whatever the AUR has by now. If VAUR has found one unsafe since, it's that all the same. */ pub recipes: Vec<Arc<Recipe>>,
     /** What's fetched for a build stays in the cache for the next one of the same recipe. */ pub keep_sources: bool,
     pub(crate) theirs: String,
     pub(crate) patience: Patience,
 }
 impl Options {
     /// Shut in if that's possible here.
-    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { notes: cache.join("made"), cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, rebuild: false, partial: false, keeps: false, prefer: vec![], history: false, keep_sources: false, theirs: String::new(), patience: Patience::default() } }
+    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { notes: cache.join("made"), cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, rebuild: false, partial: false, keeps: false, prefer: vec![], choices: true, history: false, recipes: vec![], keep_sources: false, theirs: String::new(), patience: Patience::default() } }
+    /// The same for one more run that follows soon. VAUR has all its time again for that, unless it has failed already.
+    pub fn again(&self) -> Self { Options { patience: self.patience.again(), ..self.clone() } }
     /// Builds go by what this file says about compiling and packing, which is read as makepkg reads `makepkg.conf`: `MAKEFLAGS`, `NINJAFLAGS`, `CFLAGS`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`, `LTOFLAGS`, `RUSTFLAGS`, `PACKAGER` and `OPTIONS`. Not for root, as it's run by bash.
     pub fn settings(&mut self, file: &std::path::Path, stop: &AtomicBool) -> Result<(), Fail> { self.theirs = jail::theirs(file, stop)?; Ok(()) }
 }
@@ -73,7 +78,7 @@ pub enum Fail {
     /** These need each other to be built. */ Cycle(Vec<String>),
     /** It isn't for this processor. */ Arch(String),
     /** These two can't be there together. */ Conflict(String, String),
-    /** Installed packages that wouldn't work any more. */ Breaks(Vec<String>),
+    /** Installed packages that wouldn't work any more, as these that they need would have to go for a new one, or as a new one isn't what they need. */ Breaks { broken: Vec<String>, gone: Vec<String> },
     /** Installed packages that would have to go for `by`, see [`Options::keeps`]. */ Removes { by: String, gone: Vec<String> },
     /** The whole system has to be updated first. These would be updated on their own otherwise, or pacman has no lists yet or old ones. */ Outdated(Vec<String>),
     /** A recipe that can't be read. */ Recipe(String),
@@ -96,7 +101,7 @@ impl Fail {
         fn all(v: &[String]) -> Vec<&str> { v.iter().map(String::as_str).collect() }
         match self {
             Fail::Missing(v) => ("missing", all(v)), Fail::Needs { what, by } => ("needs", vec![what, by]), Fail::Cycle(v) => ("cycle", all(v)), Fail::Arch(n) => ("arch", vec![n]), Fail::Conflict(a, b) => ("conflict", vec![a, b]),
-            Fail::Breaks(v) => ("breaks", all(v)), Fail::Removes { by, gone } => ("removes", std::iter::once(by.as_str()).chain(all(gone)).collect()), Fail::Outdated(v) => ("outdated", all(v)), Fail::Recipe(b) => ("recipe", vec![b]), Fail::Offline => ("offline", vec![]), Fail::Server(s) => ("server", vec![s]), Fail::Build { base, .. } => ("build", vec![base]),
+            Fail::Breaks { broken, .. } => ("breaks", all(broken)), Fail::Removes { by, gone } => ("removes", std::iter::once(by.as_str()).chain(all(gone)).collect()), Fail::Outdated(v) => ("outdated", all(v)), Fail::Recipe(b) => ("recipe", vec![b]), Fail::Offline => ("offline", vec![]), Fail::Server(s) => ("server", vec![s]), Fail::Build { base, .. } => ("build", vec![base]),
             Fail::Sandbox => ("sandbox", vec![]), Fail::Unsafe(v) => ("unsafe", all(v)), Fail::Many => ("many", vec![]), Fail::Changed => ("changed", vec![]), Fail::Files => ("files", vec![]), Fail::Root => ("root", vec![]), Fail::Lost => ("lost", vec![]), Fail::Locked => ("locked", vec![]), Fail::Space => ("space", vec![]), Fail::Stopped => ("stopped", vec![]), Fail::Other(s) => ("other", vec![s]),
         }
     }
@@ -112,7 +117,7 @@ impl From<std::io::Error> for Fail {
     fn from(e: std::io::Error) -> Self { if matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT)) { Fail::Space } else { Fail::Other(e.to_string()) } }
 }
 
-/// Works out all it takes to install these packages, from pacman's repositories or the AUR, and fetches their recipes.
+/// Works out all it takes to install these packages, from pacman's repositories or the AUR, and fetches their recipes. One that's called `aur/NAME` only counts if it's in the AUR.
 pub fn plan(names: &[String], o: &Options, stop: &AtomicBool) -> Result<Plan, Fail> { plan::make(names, false, o, stop) }
 
 /// How many are asked for at once.

@@ -16,7 +16,7 @@ use crate::web::{self, Miss, escape};
 use crate::{Fail, Options, each};
 
 /// How a package is called that's made from a project's last state, and how short a commit may be in a version.
-const GIT: &str = "-git";
+pub const GIT: &str = "-git";
 const COMMIT: usize = 7;
 /// How long one project may take, and what its server may say, in bytes.
 const SHORT: Duration = Duration::from_secs(30);
@@ -27,6 +27,20 @@ const SAID: usize = 1 << 20;
 pub struct Update { pub name: String, pub old: String, /** What its recipe says. */ pub new: String, /** The project it's made from has changed, and the version only shows once it's built. */ pub moving: bool, pub verdict: Verdict, /** The user holds it back in pacman's settings. */ pub ignored: bool }
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Updates { pub list: Vec<Update>, /** Neither a repository nor the AUR has these. */ pub missing: Vec<String>, /** VAUR was to be asked. */ pub vaur: bool }
+
+/// What has become of the project an installed package is made from.
+#[derive(Clone, PartialEq, Debug)]
+pub enum State { /** It's still at what the package was made from. */ Same, /** It has changed since, and is at this commit now. */ New(String), /** Nobody could be asked, or it's not made from the last state of one. */ Unknown }
+/// Asks for each of these installed packages from the AUR what has become of its project. Only for those whose names end in `-git`: the version of the others says all there is to know.
+pub fn states(names: &[String], o: &Options, stop: &AtomicBool) -> Result<Vec<State>, Fail> {
+    let room = Room::new(&o.cache)?;
+    let (all, o) = (pacman::locals(), Options { vaur: false, ..o.clone() });
+    let ask = Ask::new(&o, &room, stop)?;
+    let found = ask.look(&names.iter().filter(|n| n.ends_with(GIT)).map(|n| (n.clone(), n.clone())).collect::<Vec<_>>())?;
+    let v: Vec<(&Local, Found)> = names.iter().filter_map(|n| Some((all.iter().find(|l| l.name == *n)?, found.get(n)?.clone()))).collect();
+    let s = moved(&v, &ask);
+    Ok(names.iter().map(|n| v.iter().position(|v| v.0.name == *n).map_or(State::Unknown, |i| s[i].clone())).collect())
+}
 
 /// Looks at all that's installed and in none of pacman's repositories.
 pub fn updates(o: &Options, stop: &AtomicBool) -> Result<Updates, Fail> {
@@ -40,7 +54,7 @@ pub fn updates(o: &Options, stop: &AtomicBool) -> Result<Updates, Fail> {
     let mut same = vec![];
     let put = |u: &mut Updates, l: &Local, f: &Found, moving| u.list.push(Update { name: l.name.clone(), old: l.version.clone(), new: f.version.clone(), moving, verdict: f.verdict.clone(), ignored: pacman::is_ignored(&held, &l.name) });
     for l in own { match found.get(&l.name) { Some(f) if is_newer(&f.version, l, o) => put(&mut u, l, f, l.name.ends_with(GIT)), Some(f) => same.push((l, f.clone())), None => u.missing.push(l.name.clone()) } }
-    for ((l, f), new) in same.iter().zip(moved(&same, &ask)) { if new { put(&mut u, l, f, true); } }
+    for ((l, f), s) in same.iter().zip(moved(&same, &ask)) { if let State::New(_) = s { put(&mut u, l, f, true); } }
     u.list.sort_by(|a, b| a.name.cmp(&b.name));
     u.missing.sort();
     Ok(u)
@@ -56,34 +70,46 @@ impl Updates {
     }
 }
 
-/// Whether the project each is made from has changed since. What can't be asked for is taken for the same.
-pub fn moved(v: &[(&Local, Found)], ask: &Ask) -> Vec<bool> {
+/// What has become of the project each is made from.
+pub fn moved(v: &[(&Local, Found)], ask: &Ask) -> Vec<State> {
     let at: Vec<usize> = { let k = ask.known(); (0..v.len()).filter(|n| v[*n].0.name.ends_with(GIT) && !k.moved.contains_key(&v[*n].0.name)).collect() };
     let infos = web::get(&at.iter().map(|n| format!("{}/cgit/aur.git/plain/.SRCINFO?h={}", ask.o.aur, escape(&v[*n].1.base))).collect::<Vec<_>>(), ask.room, ask.stop);
-    let mut infos: Vec<Option<Info>> = infos.into_iter().map(|b| match b { Ok(b) => Info::read(&String::from_utf8_lossy(&b)), Err(Miss::Gone) => None, Err(_) => Some(Info::default()) }).collect();
+    let mut from: Vec<Option<Vec<(String, String)>>> = infos.into_iter().map(|b| match b { Ok(b) => Info::read(&String::from_utf8_lossy(&b)).map(|i| i.moving()), Err(Miss::Gone) => None, Err(_) => Some(vec![]) }).collect();
     // Not every AUR has such pages, but all of them have the recipes. One that only has too much to do isn't asked for more.
-    let rest: Vec<usize> = (0..at.len()).filter(|n| infos[*n].is_none()).collect();
-    for (n, r) in rest.iter().zip(ask.fetch(&rest.iter().map(|n| v[at[*n]].1.clone()).collect::<Vec<_>>())) { infos[*n] = r.ok().map(|r| r.info); }
-    let all: Vec<(&Local, Vec<(String, String)>)> = at.iter().zip(infos).map(|(n, i)| (v[*n].0, i.map_or(vec![], |i| i.moving()))).collect();
-    let new = each(&all, &|(l, v)| is_new(l, v, ask).unwrap_or(false));
+    let rest: Vec<usize> = (0..at.len()).filter(|n| from[*n].is_none()).collect();
+    for (n, r) in rest.iter().zip(ask.fetch(&rest.iter().map(|n| v[at[*n]].1.clone()).collect::<Vec<_>>())) { from[*n] = r.ok().map(|r| r.info.moving()); }
+    let all: Vec<(&Local, Vec<(String, String)>)> = at.iter().zip(from).map(|(n, f)| (v[*n].0, f.unwrap_or_default())).collect();
+    let new = each(&all, &|(l, v)| state(l, v, ask).unwrap_or(State::Unknown));
     let mut k = ask.known();
     for (n, new) in at.into_iter().zip(new) { k.moved.insert(v[n].0.name.clone(), new); }
-    v.iter().map(|(l, _)| k.moved.get(&l.name) == Some(&true)).collect()
+    v.iter().map(|(l, _)| k.moved.get(&l.name).cloned().unwrap_or(State::Unknown)).collect()
 }
-fn is_new(l: &Local, v: &[(String, String)], ask: &Ask) -> Option<bool> {
+fn state(l: &Local, v: &[(String, String)], ask: &Ask) -> Option<State> {
     // It may have been built since, and wasn't newer.
     let last_time = Note::of(l, ask.o);
     let known: Vec<&str> = std::iter::once(&l.version).chain(last_time.as_ref().map(|n| &n.made)).flat_map(|v| commits(v)).collect();
     // It has several of them, or none is in the version it had last: then it's by when the last change was made.
     if commits(last_time.as_ref().map_or(&l.version, |n| &n.made)).next().is_none() {
         let built: i64 = noted(&l.name, &l.version, "BUILDDATE")?.parse::<i64>().ok()?.max(last_time.map_or(0, |n| n.time));
-        return Some(v.iter().take(3).any(|(u, at)| last(u, at, ask).is_some_and(|t| t > built)));
+        return by_time(v.iter().take(3).map(|(u, at)| last(u, at, ask)), built);
     }
     // One of them is the one that's in the version, mostly the first. There may be more than a hundred.
-    let mut asked = false;
-    for (u, at) in v.iter().take(12) { let Some(c) = head(u, at, ask) else { continue }; asked = true; if known.iter().any(|o| c.starts_with(o)) { return Some(false); } }
-    asked.then_some(true)
+    by_commit(v.iter().take(12).map(|(u, at)| head(u, at, ask)), &known)
 }
+/// It's the same as long as none of them has changed since. One that couldn't be asked might have.
+fn by_time(v: impl Iterator<Item = Option<(String, i64)>>, built: i64) -> Option<State> {
+    let mut all = true;
+    for c in v { match c { Some((c, t)) if t > built => return Some(State::New(c)), Some(_) => {} None => all = false } }
+    all.then_some(State::Same)
+}
+/// One that couldn't be asked might be the one.
+fn by_commit(v: impl Iterator<Item = Option<String>>, known: &[&str]) -> Option<State> {
+    let (mut all, mut first) = (true, None);
+    for c in v { match c { Some(c) if known.iter().any(|o| c.starts_with(o)) => return Some(State::Same), Some(c) => first = first.or(Some(c)), None => all = false } }
+    first.filter(|_| all).map(State::New)
+}
+/// The commit a package was made from, as far as its version says that.
+pub fn commit(version: &str) -> Option<&str> { commits(version).next() }
 /// What in a version can only be a commit. One that's all digits may be a day as well.
 fn commits(version: &str) -> impl Iterator<Item = &str> {
     version.split(|c: char| !c.is_ascii_alphanumeric()).map(|w| w.strip_prefix('g').unwrap_or(w)).filter(|w| w.len() >= COMMIT && w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && w.bytes().any(|b| b.is_ascii_alphabetic()))
@@ -103,13 +129,15 @@ fn head(url: &str, at: &str, ask: &Ask) -> Option<String> {
     let s = String::from_utf8_lossy(&said(&mut c, ask.stop, SHORT, SAID)?).into_owned();
     s.lines().filter_map(|l| l.split_once('\t')).find(|l| l.1 == at).map(|l| l.0.to_owned()).filter(|c| is_commit(c))
 }
-/// When it was made, in seconds.
-fn last(url: &str, at: &str, ask: &Ask) -> Option<i64> {
+/// Which one that is, and when it was made, in seconds.
+fn last(url: &str, at: &str, ask: &Ask) -> Option<(String, i64)> {
     let room = Room::new(&ask.o.cache).ok()?;
     run(&mut git(room.path(), &["init", "-q", "--bare", "--template=", "."]), ask.stop, Some(SHORT), false, &mut |_| {}).ok().filter(|ok| *ok)?;
     let (mut c, _door) = far(&room, &["fetch", "-q", "--depth=1", "--filter=tree:0", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--", url, &format!("{at}:refs/heads/simaur")], ask.o.sandbox)?;
     run(&mut c, ask.stop, Some(SHORT), false, &mut |_| {}).ok().filter(|ok| *ok)?;
-    String::from_utf8_lossy(&said(&mut git(room.path(), &["log", "-1", "--no-show-signature", "--format=%ct", "refs/heads/simaur"]), ask.stop, SHORT, 100)?).trim().parse().ok()
+    let s = String::from_utf8_lossy(&said(&mut git(room.path(), &["log", "-1", "--no-show-signature", "--format=%H %ct", "refs/heads/simaur"]), ask.stop, SHORT, 200)?).into_owned();
+    let (c, t) = s.trim().split_once(' ')?;
+    Some((c.to_owned(), t.parse().ok()?)).filter(|c| is_commit(&c.0))
 }
 
 #[cfg(test)]
@@ -119,5 +147,14 @@ mod tests {
     fn a_commit_in_a_version() {
         let of = |v: &str| commits(v).collect::<Vec<_>>().join(" ");
         assert_eq!((of("1.2.r5.gabcdef0-1"), of("r1520.ab12cd3-1"), of("2:0.1.0.r3.g0123456789ab-2"), of("20240101-1"), of("1.2.3-1"), of("r12.effaced-1")), ("abcdef0".into(), "ab12cd3".into(), "0123456789ab".into(), String::new(), String::new(), "effaced".into()));
+    }
+    #[test]
+    fn what_has_become_of_it() {
+        assert_eq!((commit("r5.gab12cd3-1"), commit("20240101-1")), (Some("ab12cd3"), None));
+        let new = |c: &str| Some(State::New(c.into()));
+        let of = |v: &[&str]| by_commit(v.iter().map(|c| (!c.is_empty()).then(|| (*c).to_owned())), &["2b7e859c4", "ab12cd3"]);
+        assert_eq!((of(&["aaaaaaaaaa", "2b7e859c4fff", "cccccccccc"]), of(&["aaaaaaaaaa", "bbbbbbbbbb"]), of(&["", "ab12cd3fff"]), of(&["aaaaaaaaaa", ""]), of(&[""]), of(&[])), (Some(State::Same), new("aaaaaaaaaa"), Some(State::Same), None, None, None));
+        let of = |v: &[i64]| by_time(v.iter().map(|t| (*t > 0).then(|| (format!("c{t}"), *t))), 5);
+        assert_eq!((of(&[1, 5]), of(&[1, 6]), of(&[0, 6]), of(&[1, 0]), of(&[0])), (Some(State::Same), new("c6"), new("c6"), None, None));
     }
 }

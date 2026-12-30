@@ -102,6 +102,11 @@ fn ends(first: &OwnedFd) -> bool {
 /// What one run of makepkg may write to besides the sources, by what it's called in there. Each run has its own, in which nobody has ever been.
 const OWN: [(&str, &str); 4] = [("work", "/build/work"), ("home", "/build/home"), ("to", "/build/to"), ("tmp", "/tmp")];
 const CONF: &str = "makepkg.conf";
+/// In `work`, what the servers say about each file that's being downloaded, by what it's called until it's whole.
+const HEADS: &str = "heads";
+/// No answer has more than that before the file itself begins, in bytes, and that many are looked at.
+const HEAD: u64 = 64 << 10;
+const FILES: usize = 512;
 /// Where the workroom is, where this run's own is, and what makepkg is told. The recipe has to be where it can be changed, as makepkg itself writes the version into it.
 const MAKE: &str = r#"room=$1 own=$2; shift 2; cp -r "$room/recipe" "$own/work/recipe" && { [[ ! -d $room/keys ]] || cp -r "$room/keys" "$HOME/.gnupg"; } && cd "$own/work/recipe" && exec makepkg --config "$own/makepkg.conf" --nodeps --noconfirm --noprogressbar "$@""#;
 /// Of the user's own settings those that say how it's built. All others are about where things go, about programs of theirs and about what a sandbox keeps from them anyway.
@@ -124,7 +129,9 @@ pub fn theirs(p: &Path, stop: &AtomicBool) -> Result<String, Fail> {
 /// makepkg's settings: the system's and the user's, but for where everything goes. It's packed quickly, as it's unpacked again right away.
 fn settings(room: &str, own: &str, theirs: &str) -> String {
     let q = |s: String| format!("'{}'", s.replace('\'', r"'\''"));
-    format!("source /etc/makepkg.conf\nfor f in /etc/makepkg.conf.d/*.conf; do [[ ! -r $f ]] || source \"$f\"; done; unset f\nunset SRCPKGDEST LOGDEST GPGKEY\nexport PKGDEST={} SRCDEST={} BUILDDIR={} PACKAGER='simaur <simaur@localhost>'\n{theirs}\nMAKEFLAGS=${{MAKEFLAGS:--j$(nproc)}}\nCARCH={MACHINE}\nPKGEXT={PACKAGE}\nCOMPRESSZST=(zstd -c -q -T0 -1 -)\nBUILDENV=(!distcc !color !ccache !check !sign)\nOPTIONS+=(!debug)\n", q(format!("{own}/to")), q(format!("{room}/from")), q(format!("{own}/work/tree")))
+    // makepkg takes these apart at each blank.
+    let heads = if own.contains(char::is_whitespace) { String::new() } else { format!("for i in \"${{!DLAGENTS[@]}}\"; do [[ ${{DLAGENTS[i]}} != http*::/usr/bin/curl\\ * ]] || DLAGENTS[i]+={}; done; unset i\n", q(format!(" -D {own}/work/{HEADS}/%o"))) };
+    format!("source /etc/makepkg.conf\nfor f in /etc/makepkg.conf.d/*.conf; do [[ ! -r $f ]] || source \"$f\"; done; unset f\nunset SRCPKGDEST LOGDEST GPGKEY\nexport PKGDEST={} SRCDEST={} BUILDDIR={} PACKAGER='simaur <simaur@localhost>'\n{theirs}\nMAKEFLAGS=${{MAKEFLAGS:--j$(nproc)}}\nCARCH={MACHINE}\nPKGEXT={PACKAGE}\nCOMPRESSZST=(zstd -c -q -T0 -1 -)\nBUILDENV=(!distcc !color !ccache !check !sign)\nOPTIONS+=(!debug)\n{heads}", q(format!("{own}/to")), q(format!("{room}/from")), q(format!("{own}/work/tree")))
 }
 pub struct Run<'a> { d: &'a Path, at: PathBuf, shut: bool }
 impl<'a> Run<'a> {
@@ -132,6 +139,7 @@ impl<'a> Run<'a> {
         let at = (1..).map(|n| d.join(format!("run-{n}"))).find(|p| p.symlink_metadata().is_err()).unwrap_or_default();
         fs::create_dir(&at)?;
         for (n, _) in OWN { fs::create_dir(at.join(n))?; }
+        fs::create_dir(at.join("work").join(HEADS))?;
         let of = |p: &Path| p.to_str().map(str::to_owned).ok_or_else(|| Fail::Other(p.display().to_string()));
         fs::write(at.join(CONF), if shut { settings("/build", "/build", theirs) } else { settings(&of(d)?, &of(&at)?, theirs) })?;
         Ok(Run { d, at, shut })
@@ -153,6 +161,19 @@ impl<'a> Run<'a> {
         let well = run(c, &[&["bash", "-c", MAKE, "simaur", "/build", "/build"], args].concat(), stop, out)?;
         Ok((well, door.is_some_and(|d| d.is_lost())))
     }
+    /// How many bytes are still to come of the files whose downloads have begun, as far as the servers say.
+    pub fn rest(&self) -> u64 {
+        let all = || {
+            let (heads, from) = (at(&folder(&self.at.join("work")).ok()?, HEADS.as_ref(), libc::O_DIRECTORY)?, folder(&self.d.join("from")).ok()?);
+            Some(inside(&heads).ok()?.flatten().take(FILES).filter_map(|e| {
+                let mut s = vec![];
+                at(&heads, &e.file_name(), 0).filter(|f| f.metadata().is_ok_and(|m| m.is_file()))?.take(HEAD).read_to_end(&mut s).ok()?;
+                // It's called something else as soon as it's whole.
+                Some(length(&String::from_utf8_lossy(&s))?.saturating_sub(at(&from, &e.file_name(), 0)?.metadata().ok()?.len()))
+            }).sum())
+        };
+        all().unwrap_or(0)
+    }
     /// The packages it has made that can be one of these, the open files themselves.
     pub fn made(&self, names: &[&str]) -> io::Result<Vec<File>> {
         let to = folder(&self.at.join("to"))?;
@@ -160,6 +181,13 @@ impl<'a> Run<'a> {
         let fits = |f: &str| f.strip_suffix(PACKAGE).and_then(|f| f.rsplitn(4, '-').nth(3)).is_some_and(|f| names.contains(&f));
         Ok(inside(&to)?.flatten().filter(|e| e.file_name().to_str().is_some_and(fits)).filter_map(|e| file(&to, &e.file_name())).take(names.len() * TRIES).collect())
     }
+}
+/// How large a file is, by the last answer. Before that there may be some that say where it is.
+fn length(head: &str) -> Option<u64> {
+    let last = head.rfind("HTTP/").map(|i| &head[i..]).filter(|l| l.split_whitespace().nth(1).is_some_and(|s| matches!(s, "200" | "206")))?;
+    let of = |k: &str| last.lines().filter_map(|l| l.split_once(':')).find(|l| l.0.eq_ignore_ascii_case(k)).map(|l| l.1.trim());
+    // Only the rest of it may be coming.
+    of("content-range").and_then(|r| r.rsplit_once('/')).map_or_else(|| of("content-length"), |r| Some(r.1))?.parse().ok()
 }
 const PACKAGE: &str = ".pkg.tar.zst";
 /// How many are looked at for each package that's wanted: a recipe can put there whatever it likes.
@@ -205,6 +233,21 @@ mod tests {
     fn room() -> Option<tempfile::TempDir> { let d = tempfile::tempdir().unwrap(); for n in ["recipe", "from"] { fs::create_dir(d.path().join(n)).unwrap(); } sh(d.path(), "true").ok().filter(|r| r.0)?; Some(d) }
     fn sh(d: &Path, s: &str) -> io::Result<(bool, String)> { let mut c = jail(d); writes(&mut c, d, "from"); let mut v = vec![]; let r = run(c, &["bash", "-c", s], &AtomicBool::new(false), &mut |b| v.extend_from_slice(b))?; Ok((r, String::from_utf8_lossy(&v).into_owned())) }
 
+    #[test]
+    fn how_large_a_file_is() {
+        assert_eq!([length("HTTP/1.1 302 Found\r\nContent-Length: 5\r\n\r\nHTTP/2 200 \r\ncontent-length: 700\r\n\r\n"), length("HTTP/1.1 206 Partial Content\r\nContent-Length: 200\r\nContent-Range: bytes 500-699/700\r\n")], [Some(700); 2]);
+        for no in ["", "HTTP/2 200 \r\nserver: x\r\n", "HTTP/1.1 302 Found\r\nContent-Length: 5\r\n", "HTTP/2 200 \r\ncontent-length: -1\r\n", "HTTP/1.1 206 x\r\nContent-Length: 2\r\nContent-Range: bytes 5-6/*\r\n"] { assert_eq!(length(no), None, "{no:?}"); }
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir(t.path().join("from")).unwrap();
+        let r = Run::new(t.path(), true, "").unwrap();
+        assert_eq!(r.rest(), 0);
+        let head = |n: &str, s: u64| fs::write(r.at.join("work").join(HEADS).join(n), format!("HTTP/2 200 \r\ncontent-length: {s}\r\n\r\n")).unwrap();
+        for (n, all, have) in [("a.part", 1000, 400), ("b.part", 50, 50)] { head(n, all); fs::write(t.path().join("from").join(n), vec![0; have]).unwrap(); }
+        // One that's whole already, and one that nobody has asked for.
+        head("c.part", 9000);
+        std::os::unix::fs::symlink("/etc/passwd", r.at.join("work").join(HEADS).join("d.part")).unwrap();
+        assert_eq!(r.rest(), 600);
+    }
     /// Neither once it's through, nor if it's stopped, which ends bwrap itself. Many take the kernel longer than one, and this one is quick to see it.
     #[test]
     fn nobody_is_left_in_there() {

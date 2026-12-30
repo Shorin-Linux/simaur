@@ -53,7 +53,7 @@ fn failed(out: &str) -> Fail {
     let mut v: Vec<String> = out.lines().filter(|l| l.contains(" breaks dependency '")).filter_map(|l| Some(clean(l.rsplit_once(" required by ")?.1.trim()))).collect();
     v.sort();
     v.dedup();
-    if !v.is_empty() { return Fail::Breaks(v); }
+    if !v.is_empty() { return Fail::Breaks { broken: v, gone: vec![] }; }
     let l = out.lines().rfind(|l| l.starts_with("error:")).or_else(|| out.lines().rfind(|l| !l.trim().is_empty())).unwrap_or("");
     Fail::Other(clean(l.trim_start_matches("error:")))
 }
@@ -205,7 +205,7 @@ pub mod tests {
             (":: unable to satisfy dependency 'glibc<2' required by old1\nerror: failed to prepare transaction (could not satisfy dependencies)", needs("glibc<2", "old1")),
             ("error: target not found: nosuch", needs("nosuch", "")),
             ("warning: database file for 'core' does not exist (use '-Sy' to download)\nerror: target not found: gtk3", Fail::Outdated(vec![])),
-            (":: installing x (2-1) breaks dependency 'x=1' required by y\n:: installing x (2-1) breaks dependency 'x<2' required by b\nerror: failed to prepare transaction (could not satisfy dependencies)", Fail::Breaks(vec!["b".into(), "y".into()])),
+            (":: installing x (2-1) breaks dependency 'x=1' required by y\n:: installing x (2-1) breaks dependency 'x<2' required by b\nerror: failed to prepare transaction (could not satisfy dependencies)", Fail::Breaks { broken: vec!["b".into(), "y".into()], gone: vec![] }),
             ("error: what is\u{1b}[2J this", Fail::Other("what is[2J this".into())),
         ] { assert_eq!(failed(s), t, "{s}"); }
         assert!(is_ignored(&["linux*".into(), "b".into()], "linux-zen") && !is_ignored(&["linux".into()], "linux-zen"));

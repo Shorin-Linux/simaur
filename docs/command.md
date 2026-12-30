@@ -10,7 +10,9 @@
 simaur install fastfetch downgrade caffeine-ng
 ```
 
-simaur 先显示安装计划，然后询问一次。确认之后，它依次安装依赖、构建并安装 AUR 软件包，最后移除只用于构建的依赖。
+如果软件库和 AUR 中有同名的软件包，simaur 就安装软件库中的那一个。如果你需要 AUR 中的那一个，请在名称前加上 `aur/`，例如 `aur/downgrade`。
+
+simaur 先显示安装计划，然后询问一次。确认之后，它依次安装依赖、构建并安装 AUR 软件包，最后移除只用于构建的依赖。如果系统中没有 `base-devel`，并且构建过程需要编译，simaur 也把它作为构建依赖安装。只需要打包的软件包仅使用 `fakeroot` 和 `binutils`。
 
 已安装的软件包不会重新安装，因此脚本可以重复运行同一条命令：
 

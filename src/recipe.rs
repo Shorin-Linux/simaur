@@ -9,15 +9,17 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::check::{is_name, is_version};
+use crate::fresh::State;
 use crate::history::History;
 use crate::info::{Info, finds_version};
 use crate::json::Json;
 use crate::process::{Room, command, run, said};
-use crate::vaur::{VAUR, Verdict, judged};
+use crate::vaur::{SOON, VAUR, Verdict, judged};
 use crate::versions::{compare, fits, wish};
 use crate::web::{self, Miss, escape};
 use crate::{Fail, Options, each};
@@ -107,34 +109,34 @@ impl Found {
     }
 }
 /// What the AUR has of that name, and VAUR if that has found it harmless.
-struct Both { aur: Option<Found>, vaur: Option<Found>, verdict: Verdict, /** VAUR didn't answer as it should. */ failed: bool }
+struct Both { aur: Option<Found>, vaur: Option<Found>, verdict: Verdict, /** VAUR didn't answer as it should. */ failed: bool, /** The AUR's answer wasn't waited for. */ half: bool }
 impl Both {
     fn of(name: &str, aur: Option<Found>, said: Option<Result<Json, Miss>>) -> Both {
         let (verdict, vaur, failed) = match said.map(|a| a.and_then(|j| Ok((judged(&j)?, j)))) {
             // It has to be the same one.
-            Some(Ok(((Verdict::Safe, commit), j))) => match Found::read(&j, Verdict::Safe, commit).filter(|f| f.name == name && aur.as_ref().is_none_or(|a| a.base == f.base)) { Some(f) => (Verdict::New, Some(f), false), None => (Verdict::Unknown, None, false) },
+            Some(Ok(((Verdict::Safe, commit), j))) => match Found::read(&j, Verdict::Safe, commit).filter(|f| f.name == name && aur.as_ref().is_none_or(|a| a.base == f.base)) { Some(f) => (Verdict::New, Some(Found { about: Some(j), ..f }), false), None => (Verdict::Unknown, None, false) },
             Some(Ok(((v, _), _))) => (v, None, false),
             Some(Err(Miss::Gone)) => (Verdict::New, None, false),
             Some(Err(_)) => (Verdict::Unknown, None, true),
             None => (Verdict::Unknown, None, false),
         };
-        Both { aur, vaur, verdict, failed }
+        Both { aur, vaur, verdict, failed, half: false }
     }
     /// The one to take, if it's what's needed. What VAUR has may be too old for that.
-    fn pick(&self, need: &str) -> Option<Found> { let fits = |f: &&Found| f.serves(need); self.vaur.as_ref().filter(fits).map(|f| Found { about: self.aur.as_ref().and_then(|a| a.about.clone()), ..f.clone() }).or_else(|| self.aur.as_ref().filter(fits).map(|f| Found { verdict: self.verdict.clone(), ..f.clone() })) }
+    fn pick(&self, need: &str) -> Option<Found> { let fits = |f: &&Found| f.serves(need); self.vaur.as_ref().filter(fits).map(|f| Found { about: self.aur.as_ref().and_then(|a| a.about.clone()).or_else(|| f.about.clone()), ..f.clone() }).or_else(|| self.aur.as_ref().filter(fits).map(|f| Found { verdict: self.verdict.clone(), ..f.clone() })) }
 }
 /// What has been found out so far: what there is by a name, who provides something, the recipes, by their bases, and whether the projects of installed ones have changed.
 #[derive(Default)]
-pub struct Known { pub moved: HashMap<String, bool>, names: HashMap<String, Both>, provide: HashMap<String, Vec<u8>>, recipes: HashMap<String, Result<Recipe, Fail>> }
+pub struct Known { pub moved: HashMap<String, State>, names: HashMap<String, Both>, provide: HashMap<String, Vec<u8>>, recipes: HashMap<String, Result<Arc<Recipe>, Fail>> }
 /// Who asks, and where. Nothing is asked for twice.
 pub struct Ask<'a> { pub o: &'a Options, pub room: &'a Room, pub stop: &'a AtomicBool, known: Mutex<Known>, /** Nobody is asked, and there's no more than what's known. */ alone: bool }
 impl<'a> Ask<'a> {
     pub fn new(o: &'a Options, room: &'a Room, stop: &'a AtomicBool) -> Result<Self, Fail> { if is_address(&o.aur) { Ok(Ask { o, room, stop, known: Mutex::default(), alone: false }) } else { Err(Fail::Server(o.aur.clone())) } }
     /// With only these recipes.
-    pub fn alone<'r>(o: &'a Options, room: &'a Room, stop: &'a AtomicBool, v: impl Iterator<Item = &'r Recipe>) -> Self {
+    pub fn alone<'r>(o: &'a Options, room: &'a Room, stop: &'a AtomicBool, v: impl Iterator<Item = &'r Arc<Recipe>>) -> Self {
         let mut k = Known::default();
         for r in v {
-            for n in r.info.packages() { k.names.insert(n.into(), Both { aur: Some(Found { name: n.into(), base: r.base.clone(), version: r.info.version.clone(), provides: r.info.of(n, "provides"), votes: 0, verdict: r.verdict.clone(), commit: None, about: None }), vaur: None, verdict: r.verdict.clone(), failed: false }); }
+            for n in r.info.packages() { k.names.insert(n.into(), Both { aur: Some(Found { name: n.into(), base: r.base.clone(), version: r.info.version.clone(), provides: r.info.of(n, "provides"), votes: 0, verdict: r.verdict.clone(), commit: None, about: None }), vaur: None, verdict: r.verdict.clone(), failed: false, half: false }); }
             k.recipes.insert(r.base.clone(), Ok(r.clone()));
         }
         Ask { o, room, stop, known: Mutex::new(k), alone: true }
@@ -144,32 +146,43 @@ impl<'a> Ask<'a> {
     fn missed(&self, m: Miss, who: &str) -> Fail { if self.is_stopped() { Fail::Stopped } else if m == Miss::Down { Fail::Offline } else { Fail::Server(who.trim_start_matches("https://").into()) } }
     /// Those of these packages that there are, each by the state to take. `need` is what each has to be, which is its name at least.
     pub fn look(&self, needs: &[(String, String)]) -> Result<HashMap<String, Found>, Fail> {
-        let new: Vec<&str> = { let k = self.known(); needs.iter().map(|n| n.0.as_str()).filter(|n| !self.alone && is_name(n) && !k.names.contains_key(*n)).collect() };
+        let new: Vec<&(String, String)> = { let k = self.known(); needs.iter().filter(|(n, need)| !self.alone && is_name(n) && k.names.get(n).is_none_or(|b| b.half && b.pick(need).is_none())).collect() };
         let miss = self.ask(&new);
         let (k, mut out) = (self.known(), HashMap::new());
         for (name, need) in needs {
             match k.names.get(name).and_then(|b| b.pick(need)) {
                 Some(f) => { out.insert(name.clone(), f); }
                 // Without the AUR it can't be told whether there's one.
-                None => if let Some(m) = miss && new.contains(&name.as_str()) { return Err(self.missed(m, &self.o.aur)); }
+                None => if let Some(m) = miss && new.iter().any(|n| n.0 == *name) { return Err(self.missed(m, &self.o.aur)); }
             }
         }
         Ok(out)
     }
     /// Asks both about these. What went wrong with the AUR comes back.
-    fn ask(&self, v: &[&str]) -> Option<Miss> {
+    fn ask(&self, v: &[&(String, String)]) -> Option<Miss> {
         if v.is_empty() { return None; }
+        let (needs, v): (&[&(String, String)], Vec<&str>) = (v, v.iter().map(|n| n.0.as_str()).collect());
+        let read = |b: &Vec<u8>| Json::read(&String::from_utf8_lossy(b)).ok_or(Miss::Server);
         let urls: Vec<String> = v.chunks(NAMES).map(|c| format!("{}/rpc/v5/info?{}", self.o.aur, c.iter().map(|n| format!("arg[]={}", escape(n))).collect::<Vec<_>>().join("&"))).collect();
-        let (off, p) = (AtomicBool::new(false), &self.o.patience);
-        let (aur, vaur) = std::thread::scope(|s| {
-            let vaur = (self.o.vaur && p.asks()).then(|| s.spawn(|| web::get(&v.iter().map(|n| format!("{VAUR}/api/packages/{}", escape(n))).collect::<Vec<_>>(), self.room, &off)));
+        let (off, end, p) = (AtomicBool::new(false), AtomicBool::new(false), &self.o.patience);
+        // What was looked through is taken in just that state, whatever the AUR says about it.
+        let is_all = |a: &[Result<Vec<u8>, Miss>]| a.len() == needs.len() && needs.iter().zip(a).all(|(n, a)| Both::of(&n.0, None, Some(a.as_ref().map_err(|m| *m).and_then(read))).pick(&n.1).is_some());
+        let (aur, vaur, half) = std::thread::scope(|s| {
+            let mut half = false;
+            let mut vaur = (self.o.vaur && p.asks()).then(|| s.spawn(|| web::get(&v.iter().map(|n| format!("{VAUR}/api/packages/{}", escape(n))).collect::<Vec<_>>(), self.room, &off)));
             let begun = Instant::now();
-            let aur = web::get(&urls, self.room, self.stop);
+            let aur = s.spawn(|| web::get(&urls, self.room, &end));
+            let mut said = None;
+            while !aur.is_finished() {
+                if let Some(t) = vaur.take_if(|t| t.is_finished()) { said = t.join().ok(); half = said.as_deref().is_some_and(is_all); }
+                if half || self.is_stopped() { end.store(true, Relaxed); }
+                sleep(SOON);
+            }
+            let aur = if half { vec![] } else { aur.join().unwrap_or(vec![Err(Miss::Down)]) };
             // If the AUR hasn't been reached for so long, VAUR has had its time as well.
             let late = aur.iter().any(Result::is_err) && begun.elapsed() > LATE;
-            (aur, vaur.and_then(|t| p.until(t, &off, &|| late || self.is_stopped())).unwrap_or_default())
+            (aur, said.or_else(|| p.until(vaur?, &off, &|| late || self.is_stopped())).unwrap_or_default(), half)
         });
-        let read = |b: &Vec<u8>| Json::read(&String::from_utf8_lossy(b)).ok_or(Miss::Server);
         let (mut theirs, mut miss): (HashMap<String, Found>, _) = (HashMap::new(), None);
         for a in &aur {
             match a.as_ref().map_err(|m| *m).and_then(read).and_then(|j| if j.get("results").is_none() || j.text("type") == Some("error") { Err(Miss::Server) } else { Ok(j) }) {
@@ -180,8 +193,9 @@ impl<'a> Ask<'a> {
         let mut k = self.known();
         for (n, name) in v.iter().enumerate() {
             let b = Both::of(name, theirs.remove(*name), vaur.get(n).map(|a| a.as_ref().map_err(|m| *m).and_then(read)));
-            if b.failed { p.no_answer(); }
-            if miss.is_none() || b.vaur.is_some() { k.names.insert((*name).into(), b); }
+            // Somebody who was cut off hasn't failed.
+            if b.failed && !self.is_stopped() { p.no_answer(); }
+            if miss.is_none() || b.vaur.is_some() { k.names.insert((*name).into(), Both { half, ..b }); }
         }
         miss
     }
@@ -202,10 +216,10 @@ impl<'a> Ask<'a> {
     }
 
     /// Fetches the recipes of all these, several at once.
-    pub fn fetch(&self, v: &[Found]) -> Vec<Result<Recipe, Fail>> {
+    pub fn fetch(&self, v: &[Found]) -> Vec<Result<Arc<Recipe>, Fail>> {
         each(v, &|f| {
             if let Some(r) = self.known().recipes.get(&f.base) { return r.clone(); }
-            let r = self.one(f);
+            let r = match self.o.recipes.iter().find(|r| r.base == f.base && r.info.packages().any(|n| n == f.name)) { Some(r) => Ok(judged_now(r, f)), None => self.one(f).map(Arc::new) };
             self.known().recipes.insert(f.base.clone(), r.clone());
             r
         })
@@ -242,6 +256,20 @@ impl<'a> Ask<'a> {
         let r = Recipe::new(files, url, commit, f.verdict.clone()).filter(|r| r.base == f.base && r.info.packages().any(|n| n == f.name)).ok_or_else(bad)?;
         Ok(if self.o.history { Recipe { history: Some(History::read(&d.join("r.git"), &r.commit, &r.info, stop)), about: f.about.clone(), ..r } } else { r })
     }
+}
+/// One the caller has, about which VAUR may say something else by now. That it's harmless only goes for the state it has looked at.
+fn judged_now(r: &Arc<Recipe>, now: &Found) -> Arc<Recipe> {
+    let counts = match now.verdict { Verdict::Unsafe { .. } => true, Verdict::Safe => now.commit.as_ref() == Some(&r.commit), _ => false };
+    if counts && r.verdict != now.verdict { Arc::new(Recipe { verdict: now.verdict.clone(), ..(**r).clone() }) } else { r.clone() }
+}
+/// The recipes of these packages from the AUR as they are now, one for each. Nothing else they need is looked for, so this is for whoever only wants to read them.
+pub fn recipes(names: &[String], o: &Options, stop: &AtomicBool) -> Result<Vec<Arc<Recipe>>, Fail> {
+    let room = Room::new(&o.cache)?;
+    let ask = Ask::new(o, &room, stop)?;
+    let found = ask.look(&names.iter().map(|n| (n.clone(), n.clone())).collect::<Vec<_>>())?;
+    let none: Vec<String> = names.iter().filter(|n| !found.contains_key(*n)).cloned().collect();
+    if !none.is_empty() { return Err(Fail::Missing(none)); }
+    ask.fetch(&names.iter().map(|n| found[n].clone()).collect::<Vec<_>>()).into_iter().collect()
 }
 /// The names of those that provide something, the one with the most votes first but for those that are preferred.
 fn providers(b: &[u8], prefer: &[String]) -> Vec<String> {
@@ -311,6 +339,17 @@ pub mod tests {
         assert!([AUR, "https://a.org:8443/b/c", "https://[::1]/aur"].into_iter().all(is_address));
         for no in ["", "http://a.org", "https://", "https:///x", "https://a.org/", "https://u:p@a.org", "https://a.org/?x", "https://a.org/#x", "ftp://a", "https://a b", "/https://a", "file:///x"] { assert!(!is_address(no), "{no}"); }
     }
+    /// Somebody has read it, so it stays what it was.
+    #[test]
+    fn one_that_is_there_already() {
+        let r = Arc::new(recipe("a", ""));
+        let now = |verdict, commit: &str| judged_now(&r, &Found { name: "a".into(), base: "a".into(), version: "2-1".into(), provides: vec![], votes: 0, verdict, commit: Some(commit.into()), about: None });
+        let bad = Verdict::Unsafe { danger: 3, why: "x".into() };
+        assert_eq!((now(bad.clone(), "").verdict.clone(), now(Verdict::New, "").verdict.clone(), &now(bad, "").files), (Verdict::Unsafe { danger: 3, why: "x".into() }, Verdict::Safe, &r.files));
+        let r = Arc::new(Recipe { verdict: Verdict::Unknown, ..recipe("a", "") });
+        let now = |commit: &str| judged_now(&r, &Found { name: "a".into(), base: "a".into(), version: "2-1".into(), provides: vec![], votes: 0, verdict: Verdict::Safe, commit: Some(commit.into()), about: None }).verdict.clone();
+        assert_eq!((now(&r.commit), now(&"b2".repeat(20))), (Verdict::Safe, Verdict::Unknown));
+    }
     #[test]
     fn what_both_say() {
         let of = |name: &str, aur: Option<&str>, vaur: Option<Result<&str, Miss>>, need: &str| {
@@ -325,6 +364,20 @@ pub mod tests {
         // Whatever isn't an answer is never taken for one.
         for (no, failed) in [(None, false), (Some(Err(Miss::Down)), true), (Some(Err(Miss::Server)), true), (Some(Ok("<html>")), true), (Some(Ok("{}")), true), (Some(Ok(&safe[..40])), true)] { assert_eq!(of("a", Some("2-1"), no, "a"), (failed, "2-1 Unknown".into()), "{no:?}"); }
         for (a, b) in [(r#""PackageBase":"a""#, r#""PackageBase":"b""#), (r#""Name":"a""#, r#""Name":"b""#), ("COMMIT", "HEAD"), ("1-1", "1 1")] { assert_eq!(of("a", Some("2-1"), Some(Ok(&safe.replace(a, b))), "a"), (false, "2-1 Unknown".into()), "{b}"); }
+    }
+    /// What was only asked of VAUR is asked of the AUR as well once VAUR's is too old for something.
+    #[test]
+    fn when_only_vaur_has_answered() {
+        let b = |half| Both { half, ..Both::of("a", None, Some(Ok(Json::read(&format!(r#"{{"Status":"safe","Name":"a","PackageBase":"a","Version":"1-1","Commit":"{}","URL":"x"}}"#, "a1".repeat(20))).unwrap()))) };
+        assert_eq!(b(true).pick("a").and_then(|f| f.about).map(|j| j.text("URL").map(str::to_owned)), Some(Some("x".into())));
+        let t = tempfile::tempdir().unwrap();
+        let o = Options { aur: "https://127.0.0.1:9".into(), vaur: false, ..Options::new(t.path().into()) };
+        let (room, stop) = (Room::new(&o.cache).unwrap(), AtomicBool::new(false));
+        for (half, need, is_asked) in [(true, "a", false), (true, "a>=2", true), (false, "a>=2", false)] {
+            let ask = Ask::new(&o, &room, &stop).unwrap();
+            ask.known().names.insert("a".into(), b(half));
+            assert_eq!(ask.look(&[("a".into(), need.into())]).is_err(), is_asked, "{half} {need}");
+        }
     }
     /// A repository made here, with things in it that no recipe has, and the same in a folder.
     #[test]

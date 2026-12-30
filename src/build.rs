@@ -35,20 +35,24 @@ pub enum Odd { Replaces(String), Provides(String), Script(Vec<u8>), /** It has a
 pub struct Built { /** The recipe it's from. */ pub base: String, pub file: File, pub size: u64, pub sum: String, pub local: Local, /** What the recipe hadn't said. */ pub odd: Vec<Odd> }
 /// What there's to tell meanwhile.
 #[derive(Debug)]
-pub enum Step<'a> { /** What's said, without what a terminal would do more with than show it. */ Says(&'a [u8]), /** Its sources are being fetched: how many bytes of them have come, and how many come in a second. How many there are nobody knows. */ Loads { have: u64, speed: u64 }, /** They're all there, and from now on it's built. */ Builds, /** What came out is less than its recipe says or than what's installed. If that's kept, it isn't taken for something new the next time. */ Made(Note) }
+pub enum Step<'a> { /** What's said, without what a terminal would do more with than show it. */ Says(&'a [u8]), /** Its sources are being fetched: how many bytes of them have come, of how many if that's known, and how many come in a second. A file only counts once it's begun. */ Loads { have: u64, all: Option<u64>, speed: u64 }, /** They're all there, and from now on it's built. */ Builds, /** What came out is less than its recipe says or than what's installed. If that's kept, it isn't taken for something new the next time. */ Made(Note) }
 /// How much has come into a folder.
-struct Scale<'a> { d: &'a Path, seen: Instant, before: u64, last: u64, speed: u64 }
+struct Scale<'a> { d: &'a Path, seen: Instant, before: u64, last: u64, speed: u64, all: Option<u64> }
 /// How often that's looked at.
 const LOOK: Duration = Duration::from_millis(400);
 impl<'a> Scale<'a> {
-    fn new(d: &'a Path) -> Self { let n = weight(d); Scale { d, seen: Instant::now(), before: n, last: n, speed: 0 } }
-    fn look(&mut self) -> Option<Step<'static>> {
+    fn new(d: &'a Path) -> Self { let n = weight(d); Scale { d, seen: Instant::now(), before: n, last: n, speed: 0, all: None } }
+    /// `rest` is how much is still to come of what has begun.
+    fn look(&mut self, rest: impl FnOnce() -> u64) -> Option<Step<'static>> {
         let time = self.seen.elapsed();
         if time < LOOK { return None; }
         let n = weight(self.d);
         let now = (n.saturating_sub(self.last) as f64 / time.as_secs_f64()) as u64;
         (self.seen, self.last, self.speed) = (Instant::now(), n, if self.speed == 0 { now } else { (self.speed * 3 + now) / 4 });
-        Some(Step::Loads { have: n.saturating_sub(self.before), speed: self.speed })
+        let have = n.saturating_sub(self.before);
+        // A project's repository doesn't say how large it is.
+        self.all = match rest() { 0 => self.all.filter(|a| *a == have), r => Some(have + r) };
+        Some(Step::Loads { have, all: self.all, speed: self.speed })
     }
 }
 /// Another handle for the same file, with a place in it of its own.
@@ -58,8 +62,6 @@ pub fn again(f: &File) -> std::io::Result<File> { File::open(format!("/proc/self
 const KEYS: [&str; 2] = ["https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x", "https://keys.openpgp.org/vks/v1/by-fingerprint/"];
 /// How many keys one recipe may name.
 const RING: usize = 32;
-/// What's built with these gets half of itself from the network then.
-const FETCHERS: [&str; 13] = ["npm", "pnpm", "yarn", "nodejs", "corepack", "cargo", "rust", "rustup", "go", "dotnet-sdk", "fvm", "maven", "gradle"];
 /// What tries for minutes before it says that there's no network. meson does, for each project it wants.
 const SILENT: [&str; 1] = ["subprojects download"];
 /// What programs say when they'd have needed one. The first is makepkg's own, about recipes that ask for their checksums there.
@@ -70,7 +72,26 @@ const END: usize = 64 << 10;
 /// What a package may say about itself, in bytes.
 const ABOUT: usize = 8 << 20;
 
-fn wants_network(r: &Recipe) -> bool { r.info.tools().iter().any(|t| FETCHERS.contains(&wish(t).0)) || { let s = r.pkgbuild(); SILENT.iter().any(|c| s.contains(c)) } }
+/// What's expected to be there without being named, if something is compiled, and what just packing something takes.
+const TOOLS: (&str, [&str; 2]) = ("base-devel", ["fakeroot", "binutils"]);
+/// Programs that come with the first of these.
+const COMPILES: [&str; 34] = ["autoconf", "autoreconf", "autoheader", "autom4te", "aclocal", "automake", "bison", "yacc", "flex", "lex", "gcc", "g++", "cc", "c++", "cpp", "groff", "troff", "nroff", "libtool", "libtoolize", "m4", "make", "patch", "pkgconf", "pkg-config", "sudo", "makeinfo", "texi2any", "install-info", "which", "debugedit", "perl", "python", "python3"];
+/// What these need to be built without saying so.
+pub fn unsaid<'a>(mut v: impl Iterator<Item = &'a Recipe>) -> &'static [&'static str] { if v.any(compiles) { std::slice::from_ref(&TOOLS.0) } else { &TOOLS.1 } }
+fn compiles(r: &Recipe) -> bool {
+    // What has to be fetched by a program of its own is no package yet.
+    r.info.sources().iter().any(|s| s.contains('+')) || r.info.fetcher().is_some() || does_more(&r.pkgbuild())
+}
+/// Whether a PKGBUILD does more than pack what's there already, for which it takes `base-devel`. They don't name that, and it's a lot to install for nothing.
+pub fn does_more(pkgbuild: &str) -> bool {
+    // Only these are blanks to bash. What's a note to others could be a command to it.
+    let bare = |s: &str| s.trim_matches([' ', '\t']).to_owned();
+    pkgbuild.split('\n').map(bare).filter(|l| !l.starts_with('#')).any(|l| {
+        let l = l.strip_prefix("function ").unwrap_or(&l);
+        l.strip_prefix("build").is_some_and(|r| bare(r).starts_with(['(', '{'])) || l.split(|c: char| !c.is_ascii_alphanumeric() && !"_+-".contains(c)).any(|w| COMPILES.contains(&w.trim_start_matches(['-', '+'])))
+    })
+}
+fn wants_network(r: &Recipe) -> bool { r.info.fetcher().is_some() || { let s = r.pkgbuild(); SILENT.iter().any(|c| s.contains(c)) } }
 fn is_signed(s: &str) -> bool {
     // makepkg goes by what it's called here, not there.
     let (name, url) = s.split_once("::").unwrap_or((s, s));
@@ -243,9 +264,12 @@ fn once(room: &Room, r: &Recipe, names: &[&str], built: &[Built], o: &Options, s
     let mut loads = r.info.sources().iter().any(|s| s.contains("://")).then(|| Scale::new(&from));
     if shut && let Some(mut scale) = loads.take() {
         let mut ear = Ear::default();
-        let (ok, lost) = Run::new(d, true, &o.theirs)?.makepkg(false, true, &["--verifysource", "--skippgpcheck"], stop, &mut |b| {
+        let run = Run::new(d, true, &o.theirs)?;
+        // Whatever is signed is checked when it's built. It would warn about that also if there's nothing.
+        let how: &[&str] = if r.info.sources().iter().any(|s| is_signed(s)) { &["--verifysource", "--skippgpcheck"] } else { &["--verifysource"] };
+        let (ok, lost) = run.makepkg(false, true, how, stop, &mut |b| {
             if !b.is_empty() { ear.hear(b); tell(Step::Says(&shown.pass(b))); }
-            if let Some(s) = scale.look() { tell(s); }
+            if let Some(s) = scale.look(|| run.rest()) { tell(s); }
         })?;
         if stop.load(Relaxed) { return Err(Fail::Stopped); }
         if !ok { return Err(failed(&ear.text(), lost, &r.base)); }
@@ -268,7 +292,7 @@ fn once(room: &Room, r: &Recipe, names: &[&str], built: &[Built], o: &Options, s
                 if !b.is_empty() { if ear.hear(b) && !net { asks = true; this.store(true, Relaxed); } tell(Step::Says(&shown.pass(b))); }
                 // Not shut in, it's all done at once. That's what makepkg says after the last source.
                 if loads.is_some() && String::from_utf8_lossy(b).contains("==> Extracting sources") { loads = None; tell(Step::Builds); }
-                if let Some(s) = loads.as_mut().and_then(Scale::look) { tell(s); }
+                if let Some(s) = loads.as_mut().and_then(|l| l.look(|| run.rest())) { tell(s); }
             });
             over.store(true, Relaxed);
             watch.thread().unpark();
@@ -306,6 +330,15 @@ mod tests {
         assert!(e.all.len() <= END * 2 + 9000 && !e.hear(b"\n") && e.hear(b"getaddrinfo"));
     }
     #[test]
+    fn what_is_needed_without_being_named() {
+        let of = |build: &str, more: &str| { let mut r = recipe("a", more); r.files.iter_mut().find(|f| f.path == "PKGBUILD").unwrap().bytes = build.into(); compiles(&r) };
+        for s in ["build() {\n :\n}", "function build {\n :\n}", "  build () { :; }", "prepare() {\n  patch -Np1 -i ../a.patch\n}", "package() {\n  x=$(which a)\n}", "package() { make DESTDIR=\"$pkgdir\" install; }", "package() { ${CC:-cc} a.c; }", "\u{a0}# make\n"] { assert!(of(s, ""), "{s}"); }
+        for s in ["# build() {\npackage() {\n  install -Dm755 a \"$pkgdir/usr/bin/a\"\n}", "_build=1\nbuilder() { :; }\npkgdesc='A makefile viewer, repatched'", "package() { bsdtar -xf data.tar.xz; }", "source=(python-a.png)", "  # make\n"] { assert!(!of(s, ""), "{s}"); }
+        assert!(of("package() { :; }", "\tsource = git+https://x/a.git") && of("package() { :; }", "\tmakedepends = npm") && !of("package() { :; }", "\tsource = https://x/a.tar.gz\n\tmakedepends = jq"));
+        let (a, b) = (recipe("a", ""), recipe("b", "\tsource = git+https://x/b.git"));
+        assert_eq!((unsaid([&a].into_iter()), unsaid([&a, &b].into_iter())), (&["fakeroot", "binutils"][..], &["base-devel"][..]));
+    }
+    #[test]
     fn how_much_has_come() {
         let t = tempfile::tempdir().unwrap();
         fs::write(t.path().join("before"), [0; 1000]).unwrap();
@@ -313,9 +346,11 @@ mod tests {
         fs::create_dir_all(t.path().join("a.git/objects")).unwrap();
         fs::write(t.path().join("a.git/objects/pack"), [0; 5000]).unwrap();
         std::os::unix::fs::symlink("/usr", t.path().join("link")).unwrap();
-        assert!(s.look().is_none());
+        assert!(s.look(|| 0).is_none());
         s.seen -= Duration::from_secs(5);
-        assert!(matches!(s.look(), Some(Step::Loads { have: 5000, speed: 900..=1000 })));
+        assert!(matches!(s.look(|| 3000), Some(Step::Loads { have: 5000, all: Some(8000), speed: 900..=1000 })));
+        // All of it is there, or something else has begun.
+        for (n, all) in [(8000, Some(8000)), (8000, Some(8000)), (9000, None)] { fs::write(t.path().join("a.git/objects/pack"), vec![0; n]).unwrap(); s.seen -= Duration::from_secs(5); assert!(matches!(s.look(|| 0), Some(Step::Loads { all: a, .. }) if a == all)); }
     }
     #[test]
     fn what_has_a_network_at_once() {
