@@ -322,6 +322,11 @@ pub mod tests {
     use super::*;
     /// One with these in its .SRCINFO, after what each has to have.
     pub fn recipe(name: &str, more: &str) -> Recipe { made(&format!("pkgbase = {name}\n\tpkgver = 1\n\tpkgrel = 1\n\tarch = any\n{more}\n\npkgname = {name}\n"), "package() { :; }\n") }
+    /// The AUR is said to have it in this version.
+    pub fn knows(ask: &Ask, name: &str, version: &str) {
+        let f = Found { name: name.into(), base: name.into(), version: version.into(), provides: vec![], votes: 0, verdict: Verdict::Unknown, commit: None, about: None };
+        ask.known().names.insert(name.into(), Both { aur: Some(f), vaur: None, verdict: Verdict::Unknown, failed: false, half: false });
+    }
     pub fn made(info: &str, pkgbuild: &str) -> Recipe { let f = |p: &str, b: &str| File { path: p.into(), bytes: b.into(), runs: false }; Recipe::new(vec![f(".SRCINFO", info), f("PKGBUILD", pkgbuild)], format!("{AUR}/x.git"), "a1".repeat(20), Verdict::Safe { danger: None }).unwrap() }
 
     #[test]

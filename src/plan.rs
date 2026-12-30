@@ -549,9 +549,25 @@ fn summed(o: std::process::Output) -> Result<String, Fail> { String::from_utf8_l
 pub mod tests {
     use super::*;
     use crate::pacman::tests::l;
-    use crate::recipe::tests::{made, recipe};
+    use crate::recipe::tests::{knows, made, recipe};
     pub fn part(name: &str, more: &str) -> Part { Part { recipe: recipe(name, more).into(), packages: vec![(name.into(), For::Build)] } }
 
+    /// Somebody has read it, so nothing else may be built, whatever the AUR has by now.
+    #[test]
+    fn it_is_the_recipe_that_was_handed_in() {
+        let t = tempfile::tempdir().unwrap();
+        let read = Arc::new(made("pkgbase = simaur-test\n\tpkgver = 1\n\tpkgrel = 1\n\tarch = any\n\npkgname = simaur-test\n", "package() { echo read; }\n"));
+        let of = |recipes| {
+            let o = Options { aur: "https://127.0.0.1:9".into(), vaur: false, recipes, ..Options::new(t.path().into()) };
+            let (room, stop) = (Room::new(&o.cache).unwrap(), AtomicBool::new(false));
+            let ask = Ask::new(&o, &room, &stop).unwrap();
+            knows(&ask, "simaur-test", "2-1");
+            planned(Wish { names: &["simaur-test".into()], far: &[], renew: false, asdeps: false, partial: false }, &ask)
+        };
+        let p = of(vec![recipe("other", "").into(), read.clone()]).unwrap();
+        assert!(p.aur.len() == 1 && Arc::ptr_eq(&p.aur[0].recipe, &read), "{p:?}");
+        assert_eq!(of(vec![]), Err(Fail::Offline));
+    }
     #[test]
     fn what_is_built_first_and_what_stays() {
         let v = vec![part("app", "\tdepends = lib>=1\n\tmakedepends = tool"), part("tool", "\tdepends = under"), part("under", ""), part("lib", "\tmakedepends = tool\n\tdepends = there")];
