@@ -9,7 +9,8 @@ use crate::json::Json;
 use crate::pacman::{self, Local, noted};
 use crate::plan::{Plan, make};
 use crate::process::{Room, run, said};
-use crate::recipe::{AUR, Ask, Found, Verdict, git, is_behind, is_commit};
+use crate::recipe::{AUR, Ask, Found, git, is_behind, is_commit};
+use crate::vaur::Verdict;
 use crate::web::{self, escape};
 use crate::{Fail, Options, each};
 

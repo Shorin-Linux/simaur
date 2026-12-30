@@ -120,7 +120,11 @@ impl Run {
         if u.list.is_empty() { note(&tr!("AUR 软件包均为最新版本。", "all AUR packages are up to date.")); } else { put(&words::updates(u, colour())); }
         if !u.missing.is_empty() { warn(&tr!("AUR 中没有以下已安装的软件包：{}", "these installed packages aren't in the AUR: {}", u.missing.join(" "))); }
     }
-    fn warn_about(&self, p: &Plan) { if !p.aur.is_empty() && !p.sandbox { warn(&tr!("沙盒不可用，AUR 软件包将在沙盒外构建。", "no sandbox available. AUR packages are built outside of one.")); } }
+    fn warn_about(&self, p: &Plan) {
+        if !p.aur.is_empty() && !p.sandbox { warn(&tr!("沙盒不可用，AUR 软件包将在沙盒外构建。", "no sandbox available. AUR packages are built outside of one.")); }
+        let none: Vec<&str> = p.aur.iter().filter(|a| a.recipe.verdict == Verdict::Unknown).map(|a| a.packages[0].0.as_str()).collect();
+        if !none.is_empty() { warn(&tr!("未能取得 VAUR 对以下软件包的判定：{}", "couldn't get VAUR's rating of: {}", none.join(" "))); }
+    }
 
     fn install(&mut self, p: &Plan) -> Result<(), Over> {
         put(&words::plan(p, colour()));

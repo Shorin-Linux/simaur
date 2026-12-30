@@ -11,8 +11,9 @@ use crate::check::{Item, is_name, is_sum};
 use crate::json::Json;
 use crate::pacman::{self, Local, clean, is_against, is_need};
 use crate::process::{Room, at, command};
-use crate::recipe::{self, Ask, Found, Recipe, Verdict, is_behind, is_commit};
+use crate::recipe::{self, Ask, Found, Recipe, is_behind, is_commit};
 use crate::root::Action;
+use crate::vaur::Verdict;
 use crate::{Fail, Options, fresh};
 
 /// As many recipes may belong to one plan.

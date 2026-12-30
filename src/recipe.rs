@@ -1,6 +1,6 @@
 //! Recipes, all of them as they are in their repository at one state. Nothing in here runs any of one: git only fetches it, and for what it needs only the text of its .SRCINFO counts. So this may be done before anybody has decided about it.
 //!
-//! VAUR has looked through many of them. What it has is taken from there, in just the state it has looked at. Everything else comes from the AUR.
+//! VAUR has looked through many of them. What it has found harmless is taken from there, in just the state it has looked at. Everything else comes from the AUR, and so does that if VAUR can't hand it out.
 
 use std::collections::HashMap;
 use std::fs::{self, File as Open};
@@ -8,19 +8,19 @@ use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 use crate::check::{is_name, is_version};
 use crate::info::{Info, finds_version};
 use crate::json::Json;
 use crate::process::{Room, command, run, said};
+use crate::vaur::{VAUR, Verdict, judged};
 use crate::versions::{compare, fits, wish};
 use crate::web::{self, Miss, escape};
-use crate::{Fail, Options, each, pacman};
+use crate::{Fail, Options, each};
 
 pub const AUR: &str = "https://aur.archlinux.org";
-pub const VAUR: &str = "https://vaur.butterfly.so";
 /// More than any recipe has: how many files, how large one is and all of them together, and how deep they are in folders.
 const FILES: usize = 512;
 const LARGE: usize = 4 << 20;
@@ -28,20 +28,13 @@ const ALL: usize = 32 << 20;
 const DEEP: usize = 4;
 /// How long a server may take for a repository, and git for one that's here.
 const LONG: Duration = Duration::from_secs(120);
+const LATE: Duration = Duration::from_secs(5);
 const HERE: Duration = Duration::from_secs(20);
 /// As many names go into one question.
 const NAMES: usize = 50;
 /// As many that provide the same are looked at.
 const SAME: usize = 8;
 
-/// What VAUR says about a recipe.
-#[derive(Clone, PartialEq, Debug)]
-pub enum Verdict {
-    /** It was looked through in just this state, and is harmless. */ Safe,
-    /** It was looked through and isn't: how much of a danger it is, from 1 to 10, and why. */ Unsafe { danger: u8, why: String },
-    /** Nobody has looked through it, or only through an older state that won't do. */ New,
-    /** VAUR couldn't be asked, or wasn't to be. */ Unknown,
-}
 /// One of its files, by where it is in there.
 #[derive(Clone, PartialEq, Debug)]
 pub struct File { pub path: String, pub bytes: Vec<u8>, /** It's a program. */ pub runs: bool }
@@ -109,22 +102,45 @@ impl Found {
         (is_name(name) && is_name(base) && is_version(version)).then(|| Found { name: name.into(), base: base.into(), version: version.into(), provides, votes: j.number("NumVotes").unwrap_or(0.0) as u64, verdict, commit })
     }
 }
+/// What the AUR has of that name, and VAUR if that has found it harmless.
+struct Both { aur: Option<Found>, vaur: Option<Found>, verdict: Verdict, /** VAUR didn't answer as it should. */ failed: bool }
+impl Both {
+    fn of(name: &str, aur: Option<Found>, said: Option<Result<Json, Miss>>) -> Both {
+        let (verdict, vaur, failed) = match said.map(|a| a.and_then(|j| Ok((judged(&j)?, j)))) {
+            // It has to be the same one.
+            Some(Ok(((Verdict::Safe, commit), j))) => match Found::read(&j, Verdict::Safe, commit).filter(|f| f.name == name && aur.as_ref().is_none_or(|a| a.base == f.base)) { Some(f) => (Verdict::New, Some(f), false), None => (Verdict::Unknown, None, false) },
+            Some(Ok(((v, _), _))) => (v, None, false),
+            Some(Err(Miss::Gone)) => (Verdict::New, None, false),
+            Some(Err(_)) => (Verdict::Unknown, None, true),
+            None => (Verdict::Unknown, None, false),
+        };
+        Both { aur, vaur, verdict, failed }
+    }
+    /// The one to take, if it's what's needed. What VAUR has may be too old for that.
+    fn pick(self, need: &str) -> Option<Found> { self.vaur.filter(|f| f.serves(need)).or_else(|| self.aur.filter(|f| f.serves(need)).map(|f| Found { verdict: self.verdict, ..f })) }
+}
 /// Who asks, and where.
 pub struct Ask<'a> { pub o: &'a Options, pub room: &'a Room, pub stop: &'a AtomicBool }
 impl Ask<'_> {
-    fn missed(&self, m: Miss, who: &str) -> Fail { if self.stop.load(std::sync::atomic::Ordering::Relaxed) { Fail::Stopped } else if m == Miss::Down { Fail::Offline } else { Fail::Server(who.trim_start_matches("https://").into()) } }
+    fn is_stopped(&self) -> bool { self.stop.load(Relaxed) }
+    fn missed(&self, m: Miss, who: &str) -> Fail { if self.is_stopped() { Fail::Stopped } else if m == Miss::Down { Fail::Offline } else { Fail::Server(who.trim_start_matches("https://").into()) } }
     /// Those of these packages that there are, each by the state to take. `need` is what each has to be, which is its name at least.
     pub fn look(&self, needs: &[(String, String)]) -> Result<HashMap<String, Found>, Fail> {
         let v: Vec<&(String, String)> = needs.iter().filter(|n| is_name(&n.0)).collect();
-        let mut urls: Vec<String> = v.chunks(NAMES).map(|c| format!("{AUR}/rpc/v5/info?{}", c.iter().map(|n| format!("arg[]={}", escape(&n.0))).collect::<Vec<_>>().join("&"))).collect();
-        let whole = urls.len();
-        if self.o.vaur { urls.extend(v.iter().map(|n| format!("{VAUR}/api/packages/{}", escape(&n.0)))); }
-        let answers = web::get(&urls, self.room, self.stop);
-        let (aur, vaur) = answers.split_at(whole);
+        let urls: Vec<String> = v.chunks(NAMES).map(|c| format!("{AUR}/rpc/v5/info?{}", c.iter().map(|n| format!("arg[]={}", escape(&n.0))).collect::<Vec<_>>().join("&"))).collect();
+        let (off, p) = (AtomicBool::new(false), &self.o.patience);
+        let (aur, vaur) = std::thread::scope(|s| {
+            let vaur = (self.o.vaur && p.asks()).then(|| s.spawn(|| web::get(&v.iter().map(|n| format!("{VAUR}/api/packages/{}", escape(&n.0))).collect::<Vec<_>>(), self.room, &off)));
+            let begun = Instant::now();
+            let aur = web::get(&urls, self.room, self.stop);
+            // If the AUR hasn't been reached for so long, VAUR has had its time as well.
+            let late = aur.iter().any(Result::is_err) && begun.elapsed() > LATE;
+            (aur, vaur.and_then(|t| p.until(t, &off, &|| late || self.is_stopped())).unwrap_or_default())
+        });
         let read = |b: &Vec<u8>| Json::read(&String::from_utf8_lossy(b)).ok_or(Miss::Server);
         let mut theirs: HashMap<String, Found> = HashMap::new();
         let mut miss = None;
-        for a in aur {
+        for a in &aur {
             match a.as_ref().map_err(|m| *m).and_then(read).and_then(|j| if j.get("results").is_none() || j.text("type") == Some("error") { Err(Miss::Server) } else { Ok(j) }) {
                 Ok(j) => theirs.extend(j.list("results").iter().filter_map(|r| Found::read(r, Verdict::Unknown, None)).map(|f| (f.name.clone(), f))),
                 Err(m) => miss = Some(m),
@@ -133,21 +149,13 @@ impl Ask<'_> {
         let mut out = HashMap::new();
         for (n, (name, need)) in v.into_iter().enumerate() {
             let said = vaur.get(n).map(|a| a.as_ref().map_err(|m| *m).and_then(read));
-            let verdict = match said {
-                Some(Ok(j)) => match j.text("Status") {
-                    Some("safe") => match Found::read(&j, Verdict::Safe, j.text("Commit").filter(|c| is_commit(c)).map(str::to_owned)) {
-                        Some(f) if f.commit.is_some() && f.name == *name && f.serves(need) => { out.insert(name.clone(), f); continue; }
-                        _ => Verdict::New,
-                    },
-                    Some("unsafe") => { let (danger, why) = judged(&j); Verdict::Unsafe { danger, why } }
-                    _ => Verdict::New,
-                },
-                Some(Err(Miss::Gone)) => Verdict::New,
-                _ => Verdict::Unknown,
-            };
-            // Without the AUR it can't be told whether there's one.
-            if let Some(m) = miss { return Err(self.missed(m, AUR)); }
-            if let Some(f) = theirs.get(name).filter(|f| f.serves(need)) { out.insert(name.clone(), Found { verdict, ..f.clone() }); }
+            let b = Both::of(name, theirs.remove(name), said);
+            if b.failed { p.no_answer(); }
+            match b.pick(need) {
+                Some(f) => { out.insert(name.clone(), f); }
+                // Without the AUR it can't be told whether there's one.
+                None => if let Some(m) = miss { return Err(self.missed(m, AUR)); }
+            }
         }
         Ok(out)
     }
@@ -167,30 +175,32 @@ impl Ask<'_> {
 
     /// Fetches the recipes of all these, several at once.
     pub fn fetch(&self, v: &[Found]) -> Result<Vec<Recipe>, Fail> { each(v, &|f| self.one(f)) }
+    /// From VAUR if it has found it harmless and hands it out in time. Otherwise it's the AUR's, about which nothing is known then.
     fn one(&self, f: &Found) -> Result<Recipe, Fail> {
+        if f.commit.is_none() { return self.take(f, self.stop); }
+        let plain = Found { commit: None, verdict: Verdict::Unknown, ..f.clone() };
+        self.o.patience.or_else(self.stop, &|stop| self.take(f, stop), &|stop| self.take(&plain, stop))
+    }
+    fn take(&self, f: &Found, stop: &AtomicBool) -> Result<Recipe, Fail> {
         let room = Room::new(&self.o.cache)?;
         let d = room.path();
         // Nothing of git's own settings counts, no hook runs, and nothing is unpacked.
         if !git(d, &["init", "-q", "--bare", "--template=", "r.git"]).status()?.success() { return Err(Fail::Other("git init".into())); }
         let url = format!("{}/{}.git", if f.commit.is_some() { VAUR } else { AUR }, f.base);
-        let mut c = git(&d.join("r.git"), &["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=256", "-c", "http.lowSpeedTime=30", "-c", "http.userAgent=simaur", "-c", "credential.helper=", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance"]);
+        let mut c = git(&d.join("r.git"), &["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=256", "-c", if f.commit.is_some() { "http.lowSpeedTime=5" } else { "http.lowSpeedTime=30" }, "-c", "http.userAgent=simaur", "-c", "credential.helper=", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance"]);
         // VAUR can't do that, and the state that was looked at may not be the last one.
         if f.commit.is_none() { c.arg("--depth=1"); }
         let mut out = vec![];
-        if !run(c.args(["--", &url, "HEAD:refs/heads/simaur"]), self.stop, Some(LONG), true, &mut |b| if out.len() < LARGE { out.extend_from_slice(b) })? {
+        if !run(c.args(["--", &url, "HEAD:refs/heads/simaur"]), stop, Some(LONG), true, &mut |b| if out.len() < LARGE { out.extend_from_slice(b) })? {
             let out = String::from_utf8_lossy(&out);
             return Err(if out.contains("No space left on device") || out.contains("Disk quota exceeded") { Fail::Space } else if out.contains("find remote ref") || out.contains("/' not found") { Fail::Missing(vec![f.name.clone()]) } else { self.missed(if out.contains("Could not resolve") || out.contains("Failed to connect") || out.contains("Couldn't connect") { Miss::Down } else { Miss::Server }, &url) });
         }
         let at = f.commit.as_deref().unwrap_or("refs/heads/simaur");
         let bad = || Fail::Recipe(f.base.clone());
-        let commit = said(&mut git(&d.join("r.git"), &["rev-parse", "--verify", "-q", "--end-of-options", at]), self.stop, HERE, 100).map(|b| String::from_utf8_lossy(&b).trim().to_owned()).filter(|c| is_commit(c)).ok_or_else(bad)?;
-        let files = files(&d.join("r.git"), &commit, self.stop).ok_or_else(bad)?;
+        let commit = said(&mut git(&d.join("r.git"), &["rev-parse", "--verify", "-q", "--end-of-options", at]), stop, HERE, 100).map(|b| String::from_utf8_lossy(&b).trim().to_owned()).filter(|c| is_commit(c)).ok_or_else(bad)?;
+        let files = files(&d.join("r.git"), &commit, stop).ok_or_else(bad)?;
         Recipe::new(files, url, commit, f.verdict.clone()).filter(|r| r.base == f.base && r.info.packages().any(|n| n == f.name)).ok_or_else(bad)
     }
-}
-fn judged(j: &Json) -> (u8, String) {
-    let why: Vec<String> = j.list("Findings").iter().filter_map(|f| if let Json::Text(t) = f { Some(pacman::clean(t)) } else { None }).collect();
-    (j.number("Score").map_or(10, |n| n.clamp(1.0, 10.0) as u8), why.join(" ").chars().take(2000).collect())
 }
 /// The names of those that provide something, the one with the most votes first.
 fn providers(b: &[u8]) -> Vec<String> {
@@ -250,10 +260,23 @@ pub mod tests {
         let f = Found::read(&j(r#"{"Name":"a","PackageBase":"b","Version":"1-1","Provides":["lib.so=1"],"NumVotes":3}"#), Verdict::New, None).unwrap();
         assert_eq!((f.base.as_str(), f.votes, f.serves("lib.so=1"), f.serves("a>1")), ("b", 3, true, false));
         for no in [r#"{"Name":"-x","Version":"1-1"}"#, r#"{"Name":"x","PackageBase":"../x","Version":"1-1"}"#, r#"{"Name":"x","Version":"1 1"}"#, "[]"] { assert_eq!(Found::read(&j(no), Verdict::New, None), None, "{no}"); }
-        assert_eq!(judged(&j(r#"{"Score":80,"Findings":["a\u001b[2J","b"]}"#)), (10, "a[2J b".into()));
-        assert_eq!(judged(&j("{}")), (10, String::new()));
         assert_eq!(providers(br#"{"results":[{"Name":"a","NumVotes":2},{"Name":"b","NumVotes":30},{"Name":"-bad","NumVotes":99}]}"#), ["b", "a"]);
         assert!(providers(b"<html>").is_empty() && is_commit(&"a1".repeat(20)) && !is_commit("HEAD") && !is_commit(&"A1".repeat(20)));
+    }
+    #[test]
+    fn what_both_say() {
+        let of = |name: &str, aur: Option<&str>, vaur: Option<Result<&str, Miss>>, need: &str| {
+            let b = Both::of(name, aur.map(|v| Found::read(&Json::read(&format!(r#"{{"Name":"{name}","PackageBase":"a","Version":"{v}"}}"#)).unwrap(), Verdict::Unknown, None).unwrap()), vaur.map(|v| v.and_then(|s| Json::read(&s.replace("COMMIT", &"a1".repeat(20))).ok_or(Miss::Server))));
+            (b.failed, b.pick(need).map(|f| format!("{} {:?}{}", f.version, f.verdict, if f.commit.is_some() { " there" } else { "" })).unwrap_or_default())
+        };
+        let safe = r#"{"Status":"safe","Name":"a","PackageBase":"a","Version":"1-1","Commit":"COMMIT"}"#;
+        assert_eq!(of("a", Some("2-1"), Some(Ok(safe)), "a"), (false, "1-1 Safe there".into()));
+        // Too old, and all that the AUR hasn't.
+        assert_eq!((of("a", Some("2-1"), Some(Ok(safe)), "a>=2"), of("a", None, Some(Ok(safe)), "a"), of("a", None, Some(Ok(safe)), "a>=2")), ((false, "2-1 New".into()), (false, "1-1 Safe there".into()), (false, String::new())));
+        assert_eq!((of("a", Some("2-1"), Some(Err(Miss::Gone)), "a"), of("a", Some("2-1"), Some(Ok(r#"{"Status":"unsafe","Score":3}"#)), "a")), ((false, "2-1 New".into()), (false, "2-1 Unsafe { danger: 3, why: \"\" }".into())));
+        // Whatever isn't an answer is never taken for one.
+        for (no, failed) in [(None, false), (Some(Err(Miss::Down)), true), (Some(Err(Miss::Server)), true), (Some(Ok("<html>")), true), (Some(Ok("{}")), true), (Some(Ok(&safe[..40])), true)] { assert_eq!(of("a", Some("2-1"), no, "a"), (failed, "2-1 Unknown".into()), "{no:?}"); }
+        for (a, b) in [(r#""PackageBase":"a""#, r#""PackageBase":"b""#), (r#""Name":"a""#, r#""Name":"b""#), ("COMMIT", "HEAD"), ("1-1", "1 1")] { assert_eq!(of("a", Some("2-1"), Some(Ok(&safe.replace(a, b))), "a"), (false, "2-1 Unknown".into()), "{b}"); }
     }
     /// A repository made here, with things in it that no recipe has, and the same in a folder.
     #[test]

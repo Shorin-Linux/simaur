@@ -14,11 +14,14 @@ mod plan;
 mod process;
 mod recipe;
 mod root;
+mod vaur;
 mod versions;
 mod web;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+
+use vaur::Patience;
 
 pub use build::{Built, Odd, Why};
 pub use check::Item;
@@ -28,20 +31,22 @@ pub use json::Json;
 pub use pacman::{Local, clean, locals};
 pub use plan::{For, Gone, Package, Part, Plan};
 pub use process::{Plain, Room};
-pub use recipe::{File, Recipe, Verdict};
+pub use recipe::{File, Recipe};
 pub use root::{Action, Root, Told, serve};
+pub use vaur::Verdict;
 pub use versions::compare;
 
-/// How it's to be done.
+/// How it's to be done. Each run needs new ones: once VAUR has failed, nobody with these or a copy of them asks it any more.
 #[derive(Clone, Debug)]
 pub struct Options {
     /** Where to work. Whatever is in there may be deleted at any time. */ pub cache: PathBuf,
     /** Recipes come from VAUR where that has found them harmless, and what it says about the others is told. Otherwise they all come from the AUR. */ pub vaur: bool,
     /** Builds are shut in. */ pub sandbox: bool,
+    pub(crate) patience: Patience,
 }
 impl Options {
     /// Shut in if that's possible here.
-    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, vaur: true, sandbox } }
+    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, vaur: true, sandbox, patience: Patience::default() } }
 }
 
 /// Why something can't be done, or wasn't.

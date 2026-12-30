@@ -3,7 +3,7 @@
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 
 use crate::process::{Room, command, run};
@@ -12,26 +12,32 @@ use crate::process::{Room, command, run};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Miss { /** The server says there's no such thing. */ Gone, /** It answers, but with nothing of use. */ Server, /** Nobody answers. */ Down }
 
-/// What an answer may have, in bytes, and how long all of them together may take, in seconds.
+/// What an answer may have, in bytes, and how long one may take, in seconds.
 const MOST: usize = 4 << 20;
 const LONG: u64 = 40;
+/// As many are asked for at once, but more if there are very many.
+const ONCE: std::ops::RangeInclusive<usize> = 8..=32;
 
 /// Several small files at once, each or what came instead. Nothing about the user goes along.
 pub fn get(urls: &[String], room: &Room, stop: &AtomicBool) -> Vec<Result<Vec<u8>, Miss>> {
     if urls.is_empty() { return vec![]; }
-    let to = |n: usize| room.path().join(format!("answer-{n}"));
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let own = NEXT.fetch_add(1, Relaxed);
+    let (to, list) = (|n: usize| room.path().join(format!("answer-{own}-{n}")), format!("answers-{own}"));
     let mut c = command("/usr/bin/curl");
     c.args(["-q", "-gsL", "--max-redirs", "8", "--connect-timeout", "10", "--max-time", &LONG.to_string(), "--max-filesize", &MOST.to_string(), "--proto", "=https", "--proto-redir", "=https", "-A", "simaur"]);
-    c.args(["--parallel", "--parallel-max", "8", "-w", "%{urlnum} %{http_code} %{exitcode}\\n"]);
+    c.args(["--parallel", "--parallel-max", &(urls.len() / 16).clamp(*ONCE.start(), *ONCE.end()).to_string()]);
+    // Each is noted as soon as it's there, so that those count if it's to end before the last one is.
+    c.current_dir(room.path()).args(["-w", &format!("%output{{>>{list}}}%{{urlnum}} %{{http_code}} %{{exitcode}}\\n")]);
     for (n, u) in urls.iter().enumerate() { c.arg("-o").arg(to(n)).arg("--url").arg(u); }
     bounded(&mut c, MOST);
-    let (mut said, mut out) = (String::new(), vec![Err(Miss::Down); urls.len()]);
-    run(&mut c, stop, Some(Duration::from_secs(LONG * 2)), false, &mut |b| said += &String::from_utf8_lossy(b)).ok();
-    for l in said.lines() {
+    let mut out = vec![Err(Miss::Down); urls.len()];
+    run(&mut c, stop, Some(Duration::from_secs(LONG * 2)), false, &mut |_| {}).ok();
+    for l in fs::read_to_string(room.path().join(&list)).unwrap_or_default().lines() {
         let [n, code, end] = l.split(' ').map(|w| w.parse::<usize>().unwrap_or(usize::MAX)).collect::<Vec<_>>()[..] else { continue };
         if let Some(o) = out.get_mut(n) { *o = answer(code, end).and_then(|()| fs::read(to(n)).map_err(|_| Miss::Server)); }
     }
-    for n in 0..urls.len() { fs::remove_file(to(n)).ok(); }
+    for f in (0..urls.len()).map(to).chain([room.path().join(&list)]) { fs::remove_file(f).ok(); }
     out
 }
 fn answer(code: usize, end: usize) -> Result<(), Miss> { match code { 200 if end == 0 => Ok(()), 404 | 410 => Err(Miss::Gone), 0 => Err(Miss::Down), 200 if end != 63 => Err(Miss::Down), _ => Err(Miss::Server) } }

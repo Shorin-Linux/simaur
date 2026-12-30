@@ -63,7 +63,7 @@
 | `version` | 构建文件中的版本 |
 | `moving` | 从上游的最新提交构建，实际版本在构建时确定，通常是 `-git` 软件包 |
 | `url`、`commit` | 构建文件所在的 Git 仓库和提交 |
-| `verdict` | VAUR 的判定：`safe`（安全）、`unsafe`（不安全）、`new`（尚未审查）、`unknown`（无法查询） |
+| `verdict` | VAUR 的判定：`safe`（安全）、`unsafe`（不安全）、`new`（尚未审查）、`unknown`（没有判定，因为 VAUR 无法访问或者没有返回有效的内容） |
 | `danger`、`reason` | 判定为不安全时的危险等级（1 到 10）和原因，否则为 `0` 和空字符串 |
 | `files` | 全部构建文件，`runs` 表示文件可执行 |
 

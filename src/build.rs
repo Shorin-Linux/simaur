@@ -283,7 +283,7 @@ mod tests {
     /// What came out of it, and all it said.
     fn tried(r: &Recipe, names: &[&str], before: &[Built], shut: bool) -> (Result<Vec<Built>, Fail>, String) {
         let d = tempfile::tempdir_in(home()).unwrap();
-        let o = Options { cache: d.path().join("cache"), vaur: false, sandbox: shut };
+        let o = Options { vaur: false, sandbox: shut, ..Options::new(d.path().join("cache")) };
         let mut log = vec![];
         let b = make(r, names, before, shut, &o, &AtomicBool::new(false), &mut |b| if log.len() < 1 << 20 { log.extend_from_slice(b) });
         // Nothing stays behind of any of them.
@@ -370,7 +370,7 @@ package_two-more() { install -Dm644 /dev/null "$pkgdir/usr/share/two-more"; }
             // Nor once it was stopped.
             let stop = AtomicBool::new(false);
             let r = hostile(&format!("{stay}\necho here; sleep 60"), "");
-            let b = make(&r, &["a"], &[], shut, &Options { cache: cache.clone(), vaur: false, sandbox: shut }, &stop, &mut |b| if String::from_utf8_lossy(b).lines().any(|l| l == "here") { stop.store(true, Relaxed); });
+            let b = make(&r, &["a"], &[], shut, &Options { vaur: false, sandbox: shut, ..Options::new(cache.clone()) }, &stop, &mut |b| if String::from_utf8_lossy(b).lines().any(|l| l == "here") { stop.store(true, Relaxed); });
             assert!(b.is_err() && left() == 0 && fs::read_dir(&cache).unwrap().count() == 0);
         }
     }
