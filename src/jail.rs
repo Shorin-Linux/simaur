@@ -104,19 +104,36 @@ const OWN: [(&str, &str); 4] = [("work", "/build/work"), ("home", "/build/home")
 const CONF: &str = "makepkg.conf";
 /// Where the workroom is, where this run's own is, and what makepkg is told. The recipe has to be where it can be changed, as makepkg itself writes the version into it.
 const MAKE: &str = r#"room=$1 own=$2; shift 2; cp -r "$room/recipe" "$own/work/recipe" && { [[ ! -d $room/keys ]] || cp -r "$room/keys" "$HOME/.gnupg"; } && cd "$own/work/recipe" && exec makepkg --config "$own/makepkg.conf" --nodeps --noconfirm --noprogressbar "$@""#;
-/// makepkg's settings: the system's, but for where everything goes. It's packed quickly, as it's unpacked again right away.
-fn settings(room: &str, own: &str) -> String {
+/// Of the user's own settings those that say how it's built. All others are about where things go, about programs of theirs and about what a sandbox keeps from them anyway.
+const THEIRS: &str = "MAKEFLAGS NINJAFLAGS CFLAGS CXXFLAGS CPPFLAGS LDFLAGS LTOFLAGS RUSTFLAGS PACKAGER OPTIONS";
+/// It may do whatever bash can, so it runs as its own program would have it, and only what it says in the end is taken along.
+const READ: &str = r#"bash -n -- "$1" 2> /dev/null || exit; source /etc/makepkg.conf; for f in /etc/makepkg.conf.d/*.conf; do [[ ! -r $f ]] || source "$f"; done; source "$1"
+for v in $2; do [[ ! -v $v ]] || { s=$(declare -p "$v") && printf 'declare -g %s\n' "${s#declare }" >&3; }; done; echo '# end' >&3"#;
+/// The user's own settings from such a file, in a form that says the same anywhere.
+pub fn theirs(p: &Path, stop: &AtomicBool) -> Result<String, Fail> {
+    let p = std::path::absolute(p)?;
+    File::open(&p).and_then(|f| if f.metadata()?.is_file() { Ok(()) } else { Err(io::ErrorKind::InvalidInput.into()) }).map_err(|e| process::at(&p, e))?;
+    let mut c = watched("/usr/bin/bash");
+    c.args(["-c", &format!("exec 3>&1 > /dev/null 2>&1; {READ}"), "simaur"]).arg(&p).arg(THEIRS);
+    if let Some(h) = std::env::var_os("HOME") { c.env("HOME", h); }
+    let b = process::said(&mut c, stop, std::time::Duration::from_secs(10), 64 << 10);
+    if stop.load(std::sync::atomic::Ordering::Relaxed) { return Err(Fail::Stopped); }
+    // Else it has ended it all before that.
+    b.and_then(|b| String::from_utf8(b).ok()).filter(|s| s.ends_with("# end\n")).ok_or_else(|| process::at(&p, io::ErrorKind::InvalidData.into()).into())
+}
+/// makepkg's settings: the system's and the user's, but for where everything goes. It's packed quickly, as it's unpacked again right away.
+fn settings(room: &str, own: &str, theirs: &str) -> String {
     let q = |s: String| format!("'{}'", s.replace('\'', r"'\''"));
-    format!("source /etc/makepkg.conf\nfor f in /etc/makepkg.conf.d/*.conf; do [[ ! -r $f ]] || source \"$f\"; done; unset f\nunset SRCPKGDEST LOGDEST GPGKEY\nexport PKGDEST={} SRCDEST={} BUILDDIR={} PACKAGER='simaur <simaur@localhost>'\nMAKEFLAGS=${{MAKEFLAGS:--j$(nproc)}}\nCARCH={MACHINE}\nPKGEXT={PACKAGE}\nCOMPRESSZST=(zstd -c -q -T0 -1 -)\nBUILDENV=(!distcc !color !ccache !check !sign)\nOPTIONS+=(!debug)\n", q(format!("{own}/to")), q(format!("{room}/from")), q(format!("{own}/work/tree")))
+    format!("source /etc/makepkg.conf\nfor f in /etc/makepkg.conf.d/*.conf; do [[ ! -r $f ]] || source \"$f\"; done; unset f\nunset SRCPKGDEST LOGDEST GPGKEY\nexport PKGDEST={} SRCDEST={} BUILDDIR={} PACKAGER='simaur <simaur@localhost>'\n{theirs}\nMAKEFLAGS=${{MAKEFLAGS:--j$(nproc)}}\nCARCH={MACHINE}\nPKGEXT={PACKAGE}\nCOMPRESSZST=(zstd -c -q -T0 -1 -)\nBUILDENV=(!distcc !color !ccache !check !sign)\nOPTIONS+=(!debug)\n", q(format!("{own}/to")), q(format!("{room}/from")), q(format!("{own}/work/tree")))
 }
 pub struct Run<'a> { d: &'a Path, at: PathBuf, shut: bool }
 impl<'a> Run<'a> {
-    pub fn new(d: &'a Path, shut: bool) -> Result<Self, Fail> {
+    pub fn new(d: &'a Path, shut: bool, theirs: &str) -> Result<Self, Fail> {
         let at = (1..).map(|n| d.join(format!("run-{n}"))).find(|p| p.symlink_metadata().is_err()).unwrap_or_default();
         fs::create_dir(&at)?;
         for (n, _) in OWN { fs::create_dir(at.join(n))?; }
         let of = |p: &Path| p.to_str().map(str::to_owned).ok_or_else(|| Fail::Other(p.display().to_string()));
-        fs::write(at.join(CONF), if shut { settings("/build", "/build") } else { settings(&of(d)?, &of(&at)?) })?;
+        fs::write(at.join(CONF), if shut { settings("/build", "/build", theirs) } else { settings(&of(d)?, &of(&at)?, theirs) })?;
         Ok(Run { d, at, shut })
     }
     /// With what was built before if it's to be there, and with a way to the internet if there's to be one. Whether it went well, and whether something couldn't be reached there.
@@ -217,10 +234,25 @@ mod tests {
         assert!(d.path().join("from/x").exists() && fs::read_dir(d.path()).unwrap().count() == 2);
     }
     #[test]
+    fn what_the_user_has_set() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("my own.conf");
+        let read = |s: &str| { fs::write(&p, s).unwrap(); theirs(&p, &AtomicBool::new(false)) };
+        // Read again as makepkg does it, in a function.
+        let says = |s: &str, what: &str| { let t = read(s).unwrap(); let o = Command::new("bash").args(["-c", &format!("f() {{ {t}\n}}; CFLAGS=before; OPTIONS=(before); f; {what}")]).output().unwrap(); String::from_utf8_lossy(&o.stdout).into_owned() };
+        assert_eq!(says("CFLAGS=\"-O1\n declare -g X=1 '\\$(id)' \\\"\"; echo noise; echo noise >&2; [[ -e /none ]] && x=1", "printf %s \"$CFLAGS$X\""), "-O1\n declare -g X=1 '$(id)' \"");
+        assert_eq!(says("export MAKEFLAGS=-j3 PACKAGER='A <a@b>'; OPTIONS=(!strip 'a b')", "bash -c 'echo $MAKEFLAGS $PACKAGER'; echo ${#OPTIONS[@]} ${OPTIONS[0]}"), "-j3 A <a@b>\n2 !strip\n");
+        assert_eq!(says("CFLAGS+=' -mine'; unset MAKEFLAGS", "[[ $CFLAGS == ?*' -mine' && $CFLAGS != before* ]] && echo ${MAKEFLAGS-none}"), "none\n");
+        let t = read("BUILDENV=(ccache); PKGDEST=/x; DLAGENTS=(x); PKGEXT=.x; COMPRESSZST=(x); PATH=/x; X=1").unwrap();
+        assert!(["BUILDENV", "PKGDEST", "DLAGENTS", "PKGEXT", "COMPRESS", "PATH", "X="].iter().all(|n| !t.contains(n)), "{t}");
+        for no in ["CFLAGS='", "if", "exit", "exec true"] { assert!(matches!(read(no), Err(Fail::Other(e)) if e.contains("my own.conf")), "{no}"); }
+        for no in ["none", "."] { assert!(theirs(&d.path().join(no), &AtomicBool::new(false)).is_err()); }
+    }
+    #[test]
     fn only_plain_files_of_ours() {
         let d = tempfile::tempdir().unwrap();
         let p = |n: &str| d.path().join("run-1/to").join(n);
-        let r = Run::new(d.path(), true).unwrap();
+        let r = Run::new(d.path(), true, "").unwrap();
         let (one, all) = (["a"], ["a", "b"]);
         fs::write(p("a-1-1-any.pkg.tar.zst"), "right").unwrap();
         for n in ["a", "a-1-1-any.pkg.tar", "ab-1-1-any.pkg.tar.zst", "a-x-1-1-any.pkg.tar.zst", "a-1.pkg.tar.zst", "a-\u{fffd}.zst"] { fs::write(p(n), "wrong").unwrap(); }
@@ -237,6 +269,6 @@ mod tests {
         // What's at its path by now doesn't matter, only what it is.
         fs::rename(p(""), d.path().join("run-1/other")).unwrap();
         std::os::unix::fs::symlink("/", d.path().join("run-1/to")).unwrap();
-        assert!(r.made(&one).is_err() && Run::new(d.path(), false).unwrap().at.ends_with("run-2"));
+        assert!(r.made(&one).is_err() && Run::new(d.path(), false, "").unwrap().at.ends_with("run-2"));
     }
 }

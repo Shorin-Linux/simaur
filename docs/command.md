@@ -137,6 +137,16 @@ simaur update --keep-sources
 
 源文件保存在缓存目录中，每个软件包基础一个子目录。下一次使用这个选项时，makepkg 只下载缺少的文件，并且只获取 Git 仓库中新的提交。simaur 只保留构建文件列出的内容，因此旧版本的源文件会自动删除。如果保留的文件已损坏或者与校验和不符，simaur 会重新下载。
 
+### 使用你自己的 makepkg 配置
+
+simaur 默认只使用系统的 `/etc/makepkg.conf`。如果你希望使用自己的编译选项，请使用 `--makepkg-conf` 指定配置文件：
+
+```bash
+simaur install --makepkg-conf ~/.makepkg.conf 软件包
+```
+
+simaur 使用其中的 `MAKEFLAGS`、`NINJAFLAGS`、`CFLAGS`、`CXXFLAGS`、`CPPFLAGS`、`LDFLAGS`、`LTOFLAGS`、`RUSTFLAGS`、`PACKAGER` 和 `OPTIONS`，忽略其他设置。以 root 身份运行时，simaur 以用于构建的用户读取这个文件，因此这个用户需要有读取权限。
+
 ## 沙盒
 
 如果安装了 bubblewrap，simaur 就在沙盒中构建。构建过程看不到你的文件，也不能连接本机和局域网。来自 AUR 的构建依赖不会安装到系统中。
@@ -170,6 +180,7 @@ simaur install --yes --user shorin downgrade
 | `--no-vaur` | `install`、`plan`、`fetch`、`updates`、`update` | 不使用 VAUR，不能与 `--from` 一起使用 |
 | `--unsafe 软件包` | `install`、`update` | 允许安装 VAUR 判定为不安全的软件包，可多次使用 |
 | `--keep-sources` | `install`、`update` | 保留下载的源文件，供下一次构建使用。以 root 身份运行时不能使用 |
+| `--makepkg-conf 文件` | `install`、`update` | 使用这个文件中的编译和打包选项 |
 | `--sandbox` | `install`、`update`、`plan`、`fetch` | 沙盒不可用时停止 |
 | `--sudo 程序` | `install`、`update` | 用于取得 root 权限的程序，默认为 `sudo` |
 | `--user 用户` | 全部 | 以 root 身份运行时，用于构建的用户 |

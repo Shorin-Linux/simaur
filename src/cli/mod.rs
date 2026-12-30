@@ -81,6 +81,7 @@ impl Run {
         (o.asdeps, o.partial, o.history, o.prefer) = (a.asdeps, a.partial, a.history, a.prefer.clone());
         (o.vaur, o.keep_sources) = (!a.no_vaur, a.keep_sources);
         if let Some(u) = &a.aur { o.aur = u.clone(); }
+        if let Some(p) = &a.conf { o.settings(p, &STOP).map_err(|f| if f == Fail::Stopped { f.into() } else { usage(tr!("无法读取 {}，或者它的内容无效。", "{} can't be read, or it isn't valid.", p.display())) })?; }
         Ok(Run { a, o, user, me, log })
     }
     fn go(&mut self) -> Result<(), Over> {

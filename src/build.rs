@@ -178,7 +178,7 @@ impl Plan {
         if self.sandbox && !o.sandbox { return Err(Fail::Sandbox); }
         let needs = part.recipe.info.needs(&part.names());
         if let Some(p) = self.aur[..n].iter().find(|p| p.packages.iter().any(|q| needs.iter().any(|d| p.recipe.info.serves(&q.0, d)) && !built.iter().any(|b| b.local.name == q.0))) { return Err(Fail::Build { base: part.recipe.base.clone(), why: Why::Needs(p.recipe.base.clone()) }); }
-        let made = make(&part.recipe, &part.names(), built, self.sandbox, o, stop, tell);
+        let made = make(&part.recipe, &part.names(), built, &Options { sandbox: self.sandbox, ..o.clone() }, stop, tell);
         if stop.load(Relaxed) { return Err(Fail::Stopped); }
         built.extend(made?);
         Ok(())
@@ -187,7 +187,7 @@ impl Plan {
     pub fn why(&self, b: &Built) -> For { self.aur.iter().filter(|p| p.recipe.base == b.base).flat_map(|p| &p.packages).find(|n| n.0 == b.local.name).map_or(For::Build, |n| n.1) }
 }
 /// Where what's fetched for a recipe is kept. What was shut in could have left something there for git to run, so what isn't has a place of its own.
-fn place(o: &Options, base: &str, shut: bool) -> Option<PathBuf> { o.keep_sources.then(|| o.cache.join(if shut { "sources" } else { "sources-open" }).join(base)) }
+fn place(o: &Options, base: &str) -> Option<PathBuf> { o.keep_sources.then(|| o.cache.join(if o.sandbox { "sources" } else { "sources-open" }).join(base)) }
 /// Keeps of a folder what the recipe names, and that's only if nobody else has put it there meanwhile.
 fn keep(from: &Path, to: &Path, r: &Recipe) {
     let all = r.info.sources();
@@ -199,8 +199,8 @@ fn keep(from: &Path, to: &Path, r: &Recipe) {
     }
     if let Some(p) = to.parent() && fs::create_dir_all(p).is_ok() { fs::rename(from, to).ok(); }
 }
-fn make(r: &Recipe, names: &[&str], built: &[Built], shut: bool, o: &Options, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Vec<Built>, Fail> {
-    let kept = place(o, &r.base, shut);
+fn make(r: &Recipe, names: &[&str], built: &[Built], o: &Options, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Vec<Built>, Fail> {
+    let kept = place(o, &r.base);
     let mut first = true;
     loop {
         let room = Room::new(&o.cache)?;
@@ -208,15 +208,15 @@ fn make(r: &Recipe, names: &[&str], built: &[Built], shut: bool, o: &Options, st
         // As long as it's used it's in the workroom, where nobody else has it.
         let had = first && kept.as_ref().is_some_and(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir()) && fs::rename(p, &from).is_ok());
         if !had { fs::create_dir(&from)?; }
-        let made = once(&room, r, names, built, shut, stop, tell);
+        let made = once(&room, r, names, built, o, stop, tell);
         // That may be what's wrong, so once more without it.
         if had && !stop.load(Relaxed) && matches!(made, Err(Fail::Build { why: Why::Sources | Why::Sums | Why::Signature, .. })) { first = false; continue; }
         if let Some(p) = &kept && !matches!(made, Err(Fail::Space)) { keep(&from, p, r); }
         return made;
     }
 }
-fn once(room: &Room, r: &Recipe, names: &[&str], built: &[Built], shut: bool, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Vec<Built>, Fail> {
-    let d = room.path();
+fn once(room: &Room, r: &Recipe, names: &[&str], built: &[Built], o: &Options, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Vec<Built>, Fail> {
+    let (d, shut) = (room.path(), o.sandbox);
     fs::create_dir(d.join("recipe"))?;
     r.write(&d.join("recipe"))?;
     File::create(d.join("pacman.conf"))?.write_all(b"[options]\nArchitecture = auto\n")?;
@@ -227,7 +227,7 @@ fn once(room: &Room, r: &Recipe, names: &[&str], built: &[Built], shut: bool, st
     let mut loads = r.info.sources().iter().any(|s| s.contains("://")).then(|| Scale::new(&from));
     if shut && let Some(mut scale) = loads.take() {
         let mut ear = Ear::default();
-        let (ok, lost) = Run::new(d, true)?.makepkg(false, true, &["--verifysource", "--skippgpcheck"], stop, &mut |b| {
+        let (ok, lost) = Run::new(d, true, &o.theirs)?.makepkg(false, true, &["--verifysource", "--skippgpcheck"], stop, &mut |b| {
             if !b.is_empty() { ear.hear(b); tell(Step::Says(&shown.pass(b))); }
             if let Some(s) = scale.look() { tell(s); }
         })?;
@@ -240,7 +240,7 @@ fn once(room: &Room, r: &Recipe, names: &[&str], built: &[Built], shut: bool, st
     if loads.is_none() { tell(Step::Builds); }
     let mut net = !shut || wants_network(r);
     let run = loop {
-        let run = Run::new(d, shut)?;
+        let run = Run::new(d, shut, &o.theirs)?;
         let (mut ear, this) = (Ear::default(), AtomicBool::new(false));
         let mut asks = false;
         let over = AtomicBool::new(false);
@@ -349,8 +349,8 @@ mod tests {
         fill();
         keep(&from, &to, &r);
         assert!(list().contains("theirs") && from.exists());
-        let o = Options { keep_sources: true, ..Options::new(t.path().into()) };
-        assert_eq!((place(&o, "a", true), place(&o, "a", false), place(&Options { keep_sources: false, ..o.clone() }, "a", true)), (Some(to.clone()), Some(t.path().join("sources-open/a")), None));
+        let o = Options { keep_sources: true, sandbox: true, ..Options::new(t.path().into()) };
+        assert_eq!((place(&o, "a"), place(&Options { sandbox: false, ..o.clone() }, "a"), place(&Options { keep_sources: false, ..o.clone() }, "a")), (Some(to.clone()), Some(t.path().join("sources-open/a")), None));
     }
 
     // From here on packages are really built, in a system that was made for it, as a user made for it.
@@ -371,7 +371,7 @@ mod tests {
         let d = tempfile::tempdir_in(home()).unwrap();
         let o = Options { vaur: false, sandbox: shut, ..Options::new(d.path().join("cache")) };
         let mut log = vec![];
-        let b = make(r, names, before, shut, &o, &AtomicBool::new(false), &mut |s| if let Step::Says(b) = s && log.len() < 1 << 20 { log.extend_from_slice(b) });
+        let b = make(r, names, before, &o, &AtomicBool::new(false), &mut |s| if let Step::Says(b) = s && log.len() < 1 << 20 { log.extend_from_slice(b) });
         // Nothing stays behind of any of them.
         assert_eq!(fs::read_dir(&o.cache).unwrap().count(), 0);
         (b, String::from_utf8_lossy(&log).into_owned())
@@ -456,7 +456,7 @@ package_two-more() { install -Dm644 /dev/null "$pkgdir/usr/share/two-more"; }
             // Nor once it was stopped.
             let stop = AtomicBool::new(false);
             let r = hostile(&format!("{stay}\necho here; sleep 60"), "");
-            let b = make(&r, &["a"], &[], shut, &Options { vaur: false, sandbox: shut, ..Options::new(cache.clone()) }, &stop, &mut |s| if let Step::Says(b) = s && String::from_utf8_lossy(b).lines().any(|l| l == "here") { stop.store(true, Relaxed); });
+            let b = make(&r, &["a"], &[], &Options { vaur: false, sandbox: shut, ..Options::new(cache.clone()) }, &stop, &mut |s| if let Step::Says(b) = s && String::from_utf8_lossy(b).lines().any(|l| l == "here") { stop.store(true, Relaxed); });
             assert!(b.is_err() && left() == 0 && fs::read_dir(&cache).unwrap().count() == 0);
         }
     }

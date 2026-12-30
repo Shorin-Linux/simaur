@@ -50,11 +50,14 @@ pub struct Options {
     /** Of several that provide what something else needs, these are taken, whatever pacman or the votes would say. */ pub prefer: Vec<String>,
     /** Recipes come with what they were before, and with all the AUR says about them. That's for whoever looks through them, and takes longer. */ pub history: bool,
     /** What's fetched for a build stays in the cache for the next one of the same recipe. */ pub keep_sources: bool,
+    pub(crate) theirs: String,
     pub(crate) patience: Patience,
 }
 impl Options {
     /// Shut in if that's possible here.
-    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, partial: false, prefer: vec![], history: false, keep_sources: false, patience: Patience::default() } }
+    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, partial: false, prefer: vec![], history: false, keep_sources: false, theirs: String::new(), patience: Patience::default() } }
+    /// Builds go by what this file says about compiling and packing, which is read as makepkg reads `makepkg.conf`: `MAKEFLAGS`, `NINJAFLAGS`, `CFLAGS`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`, `LTOFLAGS`, `RUSTFLAGS`, `PACKAGER` and `OPTIONS`. Not for root, as it's run by bash.
+    pub fn settings(&mut self, file: &std::path::Path, stop: &AtomicBool) -> Result<(), Fail> { self.theirs = jail::theirs(file, stop)?; Ok(()) }
 }
 
 /// Why something can't be done, or wasn't.

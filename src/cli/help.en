@@ -18,6 +18,7 @@ Options:
       --no-vaur                  do without the ratings of VAUR
       --unsafe PACKAGE           allow a package that VAUR rated unsafe, may be repeated
       --keep-sources             keep what was downloaded for the next build
+      --makepkg-conf FILE        use what this file says about compiling and packing
       --sandbox                  stop if there's no sandbox
       --sudo PROGRAM             the program to become root with, sudo by default
       --user USER                as root: the user to build as, a temporary one by default
