@@ -114,7 +114,7 @@ impl Both {
     fn of(name: &str, aur: Option<Found>, said: Option<Result<Json, Miss>>) -> Both {
         let (verdict, vaur, failed) = match said.map(|a| a.and_then(|j| Ok((judged(&j)?, j)))) {
             // It has to be the same one.
-            Some(Ok(((Verdict::Safe, commit), j))) => match Found::read(&j, Verdict::Safe, commit).filter(|f| f.name == name && aur.as_ref().is_none_or(|a| a.base == f.base)) { Some(f) => (Verdict::New, Some(Found { about: Some(j), ..f }), false), None => (Verdict::Unknown, None, false) },
+            Some(Ok(((v @ Verdict::Safe { .. }, commit), j))) => match Found::read(&j, v, commit).filter(|f| f.name == name && aur.as_ref().is_none_or(|a| a.base == f.base)) { Some(f) => (Verdict::New, Some(Found { about: Some(j), ..f }), false), None => (Verdict::Unknown, None, false) },
             Some(Ok(((v, _), _))) => (v, None, false),
             Some(Err(Miss::Gone)) => (Verdict::New, None, false),
             Some(Err(_)) => (Verdict::Unknown, None, true),
@@ -259,7 +259,7 @@ impl<'a> Ask<'a> {
 }
 /// One the caller has, about which VAUR may say something else by now. That it's harmless only goes for the state it has looked at.
 fn judged_now(r: &Arc<Recipe>, now: &Found) -> Arc<Recipe> {
-    let counts = match now.verdict { Verdict::Unsafe { .. } => true, Verdict::Safe => now.commit.as_ref() == Some(&r.commit), _ => false };
+    let counts = match now.verdict { Verdict::Unsafe { .. } => true, Verdict::Safe { .. } => now.commit.as_ref() == Some(&r.commit), _ => false };
     if counts && r.verdict != now.verdict { Arc::new(Recipe { verdict: now.verdict.clone(), ..(**r).clone() }) } else { r.clone() }
 }
 /// The recipes of these packages from the AUR as they are now, one for each. Nothing else they need is looked for, so this is for whoever only wants to read them.
@@ -322,7 +322,7 @@ pub mod tests {
     use super::*;
     /// One with these in its .SRCINFO, after what each has to have.
     pub fn recipe(name: &str, more: &str) -> Recipe { made(&format!("pkgbase = {name}\n\tpkgver = 1\n\tpkgrel = 1\n\tarch = any\n{more}\n\npkgname = {name}\n"), "package() { :; }\n") }
-    pub fn made(info: &str, pkgbuild: &str) -> Recipe { let f = |p: &str, b: &str| File { path: p.into(), bytes: b.into(), runs: false }; Recipe::new(vec![f(".SRCINFO", info), f("PKGBUILD", pkgbuild)], format!("{AUR}/x.git"), "a1".repeat(20), Verdict::Safe).unwrap() }
+    pub fn made(info: &str, pkgbuild: &str) -> Recipe { let f = |p: &str, b: &str| File { path: p.into(), bytes: b.into(), runs: false }; Recipe::new(vec![f(".SRCINFO", info), f("PKGBUILD", pkgbuild)], format!("{AUR}/x.git"), "a1".repeat(20), Verdict::Safe { danger: None }).unwrap() }
 
     #[test]
     fn what_the_servers_say() {
@@ -345,10 +345,10 @@ pub mod tests {
         let r = Arc::new(recipe("a", ""));
         let now = |verdict, commit: &str| judged_now(&r, &Found { name: "a".into(), base: "a".into(), version: "2-1".into(), provides: vec![], votes: 0, verdict, commit: Some(commit.into()), about: None });
         let bad = Verdict::Unsafe { danger: 3, why: "x".into() };
-        assert_eq!((now(bad.clone(), "").verdict.clone(), now(Verdict::New, "").verdict.clone(), &now(bad, "").files), (Verdict::Unsafe { danger: 3, why: "x".into() }, Verdict::Safe, &r.files));
+        assert_eq!((now(bad.clone(), "").verdict.clone(), now(Verdict::New, "").verdict.clone(), &now(bad, "").files), (Verdict::Unsafe { danger: 3, why: "x".into() }, Verdict::Safe { danger: None }, &r.files));
         let r = Arc::new(Recipe { verdict: Verdict::Unknown, ..recipe("a", "") });
-        let now = |commit: &str| judged_now(&r, &Found { name: "a".into(), base: "a".into(), version: "2-1".into(), provides: vec![], votes: 0, verdict: Verdict::Safe, commit: Some(commit.into()), about: None }).verdict.clone();
-        assert_eq!((now(&r.commit), now(&"b2".repeat(20))), (Verdict::Safe, Verdict::Unknown));
+        let now = |commit: &str| judged_now(&r, &Found { name: "a".into(), base: "a".into(), version: "2-1".into(), provides: vec![], votes: 0, verdict: Verdict::Safe { danger: None }, commit: Some(commit.into()), about: None }).verdict.clone();
+        assert_eq!((now(&r.commit), now(&"b2".repeat(20))), (Verdict::Safe { danger: None }, Verdict::Unknown));
     }
     #[test]
     fn what_both_say() {
@@ -356,10 +356,10 @@ pub mod tests {
             let b = Both::of(name, aur.map(|v| Found::read(&Json::read(&format!(r#"{{"Name":"{name}","PackageBase":"a","Version":"{v}"}}"#)).unwrap(), Verdict::Unknown, None).unwrap()), vaur.map(|v| v.and_then(|s| Json::read(&s.replace("COMMIT", &"a1".repeat(20))).ok_or(Miss::Server))));
             (b.failed, b.pick(need).map(|f| format!("{} {:?}{}", f.version, f.verdict, if f.commit.is_some() { " there" } else { "" })).unwrap_or_default())
         };
-        let safe = r#"{"Status":"safe","Name":"a","PackageBase":"a","Version":"1-1","Commit":"COMMIT"}"#;
-        assert_eq!(of("a", Some("2-1"), Some(Ok(safe)), "a"), (false, "1-1 Safe there".into()));
+        let safe = r#"{"Status":"safe","Name":"a","PackageBase":"a","Version":"1-1","Commit":"COMMIT","Score":3}"#;
+        assert_eq!(of("a", Some("2-1"), Some(Ok(safe)), "a"), (false, "1-1 Safe { danger: Some(3) } there".into()));
         // Too old, and all that the AUR hasn't.
-        assert_eq!((of("a", Some("2-1"), Some(Ok(safe)), "a>=2"), of("a", None, Some(Ok(safe)), "a"), of("a", None, Some(Ok(safe)), "a>=2")), ((false, "2-1 New".into()), (false, "1-1 Safe there".into()), (false, String::new())));
+        assert_eq!((of("a", Some("2-1"), Some(Ok(safe)), "a>=2"), of("a", None, Some(Ok(safe)), "a"), of("a", None, Some(Ok(safe)), "a>=2")), ((false, "2-1 New".into()), (false, "1-1 Safe { danger: Some(3) } there".into()), (false, String::new())));
         assert_eq!((of("a", Some("2-1"), Some(Err(Miss::Gone)), "a"), of("a", Some("2-1"), Some(Ok(r#"{"Status":"unsafe","Score":3}"#)), "a")), ((false, "2-1 New".into()), (false, "2-1 Unsafe { danger: 3, why: \"\" }".into())));
         // Whatever isn't an answer is never taken for one.
         for (no, failed) in [(None, false), (Some(Err(Miss::Down)), true), (Some(Err(Miss::Server)), true), (Some(Ok("<html>")), true), (Some(Ok("{}")), true), (Some(Ok(&safe[..40])), true)] { assert_eq!(of("a", Some("2-1"), no, "a"), (failed, "2-1 Unknown".into()), "{no:?}"); }

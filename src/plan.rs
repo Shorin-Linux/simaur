@@ -525,7 +525,7 @@ impl Plan {
             repository: j.list("repository").iter().map(|p| Some(Package { item: item(p, p.text("repo")?)?, size: p.number("size")? as u64, why: For::read(p)? })).collect::<Option<_>>()?,
             aur: j.list("aur").iter().map(|p| {
                 let (base, commit) = (p.text("base").filter(|b| is_name(b))?, p.text("commit").filter(|c| is_commit(c))?);
-                let verdict = match p.text("verdict")? { "safe" => Verdict::Safe, "unsafe" => Verdict::Unsafe { danger: p.number("danger")? as u8, why: p.text("reason")?.into() }, "new" => Verdict::New, _ => Verdict::Unknown };
+                let verdict = match p.text("verdict")? { "safe" => Verdict::Safe { danger: p.number("danger").map(|n| n as u8).filter(|n| *n > 0) }, "unsafe" => Verdict::Unsafe { danger: p.number("danger")? as u8, why: p.text("reason")?.into() }, "new" => Verdict::New, _ => Verdict::Unknown };
                 let recipe = Recipe::new(recipe::read(&d.join(base))?, p.text("url")?.into(), commit.into(), verdict).filter(|r| r.base == base)?;
                 let packages = p.list("packages").iter().map(|n| Some((recipe.info.packages().find(|o| n.text("name") == Some(o))?.to_owned(), For::read(n)?))).collect::<Option<_>>()?;
                 Some(Part { recipe: Arc::new(recipe), packages })

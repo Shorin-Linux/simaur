@@ -33,7 +33,7 @@
       "url": "https://vaur.butterfly.so/caffeine-ng.git",
       "commit": "e73d0950f8156320996ce22950e9b47a855a5f85",
       "verdict": "safe",
-      "danger": 0,
+      "danger": 1,
       "reason": "",
       "packages": [{ "name": "caffeine-ng", "for": "asked" }],
       "needs": ["python-pulsectl"],
@@ -90,7 +90,8 @@
 | `moving` | 从上游的最新提交构建，实际版本在构建时确定，通常是 `-git` 软件包 |
 | `url`、`commit` | 构建文件所在的 Git 仓库和提交 |
 | `verdict` | VAUR 的判定：`safe`（安全）、`unsafe`（不安全）、`new`（尚未审查）、`unknown`（没有判定，因为 VAUR 无法访问或者没有返回有效的内容） |
-| `danger`、`reason` | 判定为不安全时的危险等级（1 到 10）和原因，否则为 `0` 和空字符串 |
+| `danger` | VAUR 评定的危险等级，从 1 到 10。判定为安全的软件包也有等级。`0` 表示没有等级 |
+| `reason` | 判定为不安全的原因，否则为空字符串 |
 | `needs` | 构建或运行时需要的软件包基础，它们也在 `aur` 中。你可以用它显示依赖关系 |
 | `files` | 全部构建文件，`runs` 表示文件可执行 |
 
@@ -128,7 +129,7 @@
   "format": 1,
   "vaur": true,
   "updates": [
-    { "name": "yay-bin", "old": "13.0.0-1", "new": "13.1.0-1", "moving": false, "ignored": false, "verdict": "safe", "danger": 0, "reason": "" }
+    { "name": "yay-bin", "old": "13.0.0-1", "new": "13.1.0-1", "moving": false, "ignored": false, "verdict": "safe", "danger": 1, "reason": "" }
   ],
   "missing": ["my-package"]
 }

@@ -22,24 +22,26 @@ pub const SOON: Duration = Duration::from_millis(10);
 /// What it says about a recipe.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Verdict {
-    /** It was looked through in just this state, and is harmless. */ Safe,
-    /** It was looked through and isn't: how much of a danger it is, from 1 to 10, and why. */ Unsafe { danger: u8, why: String },
+    /** It was looked through in just this state, and is harmless: how much of a danger it still is, from 1 to 10, if VAUR says that. */ Safe { danger: Option<u8> },
+    /** It was looked through and isn't: how much of a danger it is, and why. */ Unsafe { danger: u8, why: String },
     /** Nobody has looked through it, or only through an older state that won't do. */ New,
     /** VAUR couldn't be asked, didn't answer as it should, or wasn't to be asked. */ Unknown,
 }
 impl Verdict {
     /// For other programs.
-    pub fn name(&self) -> &'static str { match self { Verdict::Safe => "safe", Verdict::Unsafe { .. } => "unsafe", Verdict::New => "new", Verdict::Unknown => "unknown" } }
-    pub(crate) fn danger(&self) -> (u8, &str) { if let Verdict::Unsafe { danger, why } = self { (*danger, why) } else { (0, "") } }
+    pub fn name(&self) -> &'static str { match self { Verdict::Safe { .. } => "safe", Verdict::Unsafe { .. } => "unsafe", Verdict::New => "new", Verdict::Unknown => "unknown" } }
+    pub(crate) fn danger(&self) -> (u8, &str) { match self { Verdict::Unsafe { danger, why } => (*danger, why), Verdict::Safe { danger } => (danger.unwrap_or(0), ""), _ => (0, "") } }
 }
 /// Its answer about one package, if it's one: none without a word about how that was judged. What's safe comes with the state that is, or else it isn't known to be.
 pub fn judged(j: &Json) -> Result<(Verdict, Option<String>), Miss> {
+    // Rather more than less if it's something in between.
+    let danger = j.number("Score").map(|n| n.ceil().clamp(1.0, 10.0) as u8);
     Ok(match (j.get("Status").ok_or(Miss::Server)?, j.text("Commit").filter(|c| is_commit(c))) {
-        (Json::Text(s), Some(c)) if s == "safe" => (Verdict::Safe, Some(c.to_owned())),
+        (Json::Text(s), Some(c)) if s == "safe" => (Verdict::Safe { danger }, Some(c.to_owned())),
         (Json::Text(s), None) if s == "safe" => (Verdict::Unknown, None),
         (Json::Text(s), _) if s == "unsafe" => {
             let why: Vec<String> = j.list("Findings").iter().filter_map(|f| if let Json::Text(t) = f { Some(clean(t)) } else { None }).collect();
-            (Verdict::Unsafe { danger: j.number("Score").map_or(10, |n| n.clamp(1.0, 10.0) as u8), why: why.join(" ").chars().take(2000).collect() }, None)
+            (Verdict::Unsafe { danger: danger.unwrap_or(10), why: why.join(" ").chars().take(2000).collect() }, None)
         }
         _ => (Verdict::New, None),
     })
@@ -114,7 +116,8 @@ mod tests {
     fn what_it_says() {
         let of = |s: &str| judged(&Json::read(s).unwrap());
         let c = "a1".repeat(20);
-        assert_eq!(of(&format!(r#"{{"Status":"safe","Commit":"{c}"}}"#)), Ok((Verdict::Safe, Some(c.clone()))));
+        assert_eq!(of(&format!(r#"{{"Status":"safe","Commit":"{c}"}}"#)), Ok((Verdict::Safe { danger: None }, Some(c.clone()))));
+        for (n, d) in [("3", 3), ("7", 7), ("5.5", 6), ("0", 1), ("80", 10)] { assert_eq!(of(&format!(r#"{{"Status":"safe","Commit":"{c}","Score":{n}}}"#)), Ok((Verdict::Safe { danger: Some(d) }, Some(c.clone())))); }
         // Which state that would be isn't known.
         for no in [r#"{"Status":"safe"}"#, r#"{"Status":"safe","Commit":null}"#, r#"{"Status":"safe","Commit":"HEAD"}"#] { assert_eq!(of(no), Ok((Verdict::Unknown, None)), "{no}"); }
         assert_eq!(of(&format!(r#"{{"Status":"unsafe","Commit":"{c}","Score":80,"Findings":["a\u001b[2J","b"]}}"#)), Ok((Verdict::Unsafe { danger: 10, why: "a[2J b".into() }, None)));

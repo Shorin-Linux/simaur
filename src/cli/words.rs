@@ -73,7 +73,7 @@ fn size(n: u64) -> String { let mut v = n as f64; for u in ["B", "KiB", "MiB"] {
 /// In brackets, if there's anything to say.
 fn aside(v: &[String]) -> String { let v: Vec<&str> = v.iter().map(String::as_str).filter(|s| !s.is_empty()).collect(); if v.is_empty() { String::new() } else { tr!("（{}）", " ({})", v.join(&tr!("，", ", "))) } }
 fn verdict(v: &Verdict) -> String {
-    match v { Verdict::Safe => tr!("VAUR 判定为安全", "rated safe by VAUR"), Verdict::Unsafe { danger, .. } => tr!("VAUR 判定为不安全，危险等级 {danger}/10", "rated unsafe by VAUR, danger {danger}/10"), Verdict::New => tr!("VAUR 尚未审查", "not reviewed by VAUR"), Verdict::Unknown => tr!("无法查询 VAUR 的判定", "VAUR's rating unavailable") }
+    match v { Verdict::Safe { .. } => tr!("VAUR 判定为安全", "rated safe by VAUR"), Verdict::Unsafe { danger, .. } => tr!("VAUR 判定为不安全，危险等级 {danger}/10", "rated unsafe by VAUR, danger {danger}/10"), Verdict::New => tr!("VAUR 尚未审查", "not reviewed by VAUR"), Verdict::Unknown => tr!("无法查询 VAUR 的判定", "VAUR's rating unavailable") }
 }
 fn why(v: &Verdict) -> Option<&str> { if let Verdict::Unsafe { why, .. } = v { Some(why.as_str()).filter(|w| !w.is_empty()) } else { None } }
 pub fn title(s: &str, colour: bool) -> String { if colour { format!("\x1b[1;36m=== {s} ===\x1b[0m") } else { format!("=== {s} ===") } }
