@@ -51,7 +51,7 @@ simaur install --prefer jre21-openjdk jdownloader2
 simaur install --keep-going fastfetch downgrade no-such-package
 ```
 
-无论是否使用 `--keep-going`，只要有软件包未安装，退出代码就不是 0，它表示第一个失败的原因。`plan` 和 `fetch` 不进行安装，因此使用 `--keep-going` 时，只要还有可以安装的软件包，它们的退出代码就是 0。
+无论是否使用 `--keep-going`，只要有软件包未安装，[退出代码](#退出代码)就不是 0。`plan` 和 `fetch` 不进行安装，因此使用 `--keep-going` 时，只要还有可以安装的软件包，它们的退出代码就是 0。
 
 ## 在脚本中使用
 
@@ -221,7 +221,7 @@ simaur install --yes --user shorin downgrade
 | 15 | 构建文件无效 |
 | 130 | 已取消 |
 
-如果有多个软件包安装失败，退出代码表示第一个失败的原因。
+如果有多个软件包未安装，退出代码表示第一个构建或安装失败的原因。如果没有软件包构建或安装失败，它表示第一个跳过的软件包的原因。
 
 ## 文件
 
