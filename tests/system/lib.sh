@@ -13,6 +13,17 @@ check() { local name=$1 want=$2 c=$3 out=$4 p why=""
   n=$((n + 1)); if [ -z "$why" ]; then echo "ok    $name"; else bad=$((bad + 1)); echo "WRONG $name:$why"; echo "$out" | sed 's/^/      | /' | tail -${LINES_:-25}; fi; }
 t() { local name=$1 want=$2 out c; shift 2; out=$(${AS:-} "$@" 2>&1 < /dev/null); c=$?; check "$name" "$want" "$c" "$out"; [ -z "${SHOW:-}" ] || echo "$out"; }
 over() { echo "$n done, $bad wrong"; }
+# Another program that has pacman's database, until the part that runs as root has waited for it for a while.
+held() { python3 -Ic "
+import os, time
+p = '/var/lib/pacman/db.lck'; f = open(p, 'w'); print(flush=True); end = time.time() + 120
+def begun():
+    for d in filter(str.isdigit, os.listdir('/proc')):
+        try:
+            if b'as-root' in open(f'/proc/{d}/cmdline', 'rb').read().split(b'\\0'): return True
+        except OSError: pass
+while not begun() and time.time() < end: time.sleep(.1)
+time.sleep(6); os.unlink(p)" > /tmp/held & while [ ! -s /tmp/held ]; do sleep .05; done; }
 as_u() { bash /t/as_u.sh "$@"; }
 drop() { pacman -Rns --noconfirm "$@" > /dev/null 2>&1; }
 # Packages made here are called o-something and get a cache of their own, as others by the same name may be in the usual one.

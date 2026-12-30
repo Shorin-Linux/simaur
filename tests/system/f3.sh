@@ -10,7 +10,7 @@ sleep 2; NOT=o-large t "full while pacman downloads" 11 $I o-large; umount /var/
 if [ -z "${USER_:-}" ]; then mount -t tmpfs -o size=1M none $C 2>/dev/null || { mkdir -p $C; mount -t tmpfs -o size=1M none $C; }; t "no room at all" 11 $I f-big; umount $C; rmdir $C; fi
 echo "--- lock"
 touch /var/lib/pacman/db.lck; out=$(${AS:-} $I f-ok 2>&1 < /dev/null); c=$?; [ -e /var/lib/pacman/db.lck ] || echo "WRONG the lock is gone"; rm -f /var/lib/pacman/db.lck; NOT=f-ok SAYS="database is locked" check "left behind by somebody" 10 $c "$out"
-python3 -c "import time; f=open('/var/lib/pacman/db.lck','w'); time.sleep(6); import os; os.unlink('/var/lib/pacman/db.lck')" & HAS=f-ok SAYS="Waiting" t "somebody else for a while" 0 $I f-ok
+held; HAS=f-ok SAYS="Waiting" t "somebody else for a while" 0 $I f-ok
 echo "--- two at once"
 for i in 1 2; do ${AS:-} $I f-dep > /tmp/two-$i 2>&1 < /dev/null & w[$i]=$!; done; wait ${w[1]}; a=$?; wait ${w[2]}; b=$?; quiet; HAS="f-dep f-lib" NOT="tree f-tool" check "the same" "0 0" "$a $b" "$(tail -n 25 /tmp/two-1 /tmp/two-2)"
 drop f-dep f-lib; ${AS:-} $I f-dep > /tmp/two-1 2>&1 < /dev/null & w1=$!; ${AS:-} $I f-slow > /tmp/two-2 2>&1 < /dev/null & w2=$!; ${AS:-} $I f-split f-new > /tmp/two-3 2>&1 < /dev/null; c=$?; wait $w1; a=$?
