@@ -221,7 +221,9 @@ fn make(r: &Recipe, names: &[&str], built: &[Built], shut: bool, o: &Options, st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::recipe::tests::recipe;
+    use crate::recipe::File as Text;
+    use crate::recipe::tests::{made, recipe};
+    use std::time::{Duration, Instant};
     #[test]
     fn what_it_says() {
         assert_eq!(["a.tar.gz.sig", "https://a/b.asc?raw=1", "Release.sig::http://a/Release.gpg", "p::git+https://x/p#tag=1?signed", "a.tar", "signed.tar", "x::https://a/b.asc"].map(is_signed), [true, true, true, true, false, false, false]);
@@ -263,5 +265,197 @@ mod tests {
         assert_eq!(of(&[(".PKGINFO", "a = b\n"), ("usr", "x"), (".INSTALL", "i")]), Some(("a = b\n".into(), Some(b"i".to_vec()))));
         assert_eq!(of(&[(".PKGINFO", "a")]), Some(("a".into(), None)));
         for no in [&[("usr", "x")][..], &[(".PKGINFO", "a"), (".PKGINFO", "b")], &[(".PKGINFO", "a"), ("./.INSTALL", "b")]] { assert_eq!(of(no), None, "{no:?}"); }
+    }
+
+    // From here on packages are really built, in a system that was made for it, as a user made for it.
+    const MINE: &str = "nobody else's business";
+    /// Once more, and this time with a network, as if it had to be.
+    const AGAIN: &str = "[[ -n $https_proxy ]] || { echo 'Could not resolve host: x'; sleep 60; }";
+    const PLAIN: &str = "pkgbase = a\n\tpkgver = 1\n\tpkgrel = 1\n\tarch = any\n\npkgname = a\n";
+    fn home() -> std::path::PathBuf {
+        assert!(std::env::var_os("SIMAUR_BOX").is_some(), "only in a system made for that");
+        let h = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        for d in [".ssh", "Documents"] { fs::create_dir_all(h.join(d)).unwrap(); }
+        for f in [".ssh/id_ed25519", "Documents/mine"] { fs::write(h.join(f), MINE).unwrap(); }
+        h
+    }
+    fn hostile(body: &str, more: &str) -> Recipe { made(PLAIN, &format!("pkgname=a; pkgver=1; pkgrel=1; arch=(any)\n{more}\nbuild() {{\ntrap - ERR; set +Ee\n{body}\n:\n}}\npackage() {{ install -Dm644 /dev/null \"$pkgdir/usr/share/a\"; }}\n")) }
+    /// What came out of it, and all it said.
+    fn tried(r: &Recipe, names: &[&str], before: &[Built], shut: bool) -> (Result<Vec<Built>, Fail>, String) {
+        let d = tempfile::tempdir_in(home()).unwrap();
+        let o = Options { cache: d.path().join("cache"), vaur: false, sandbox: shut };
+        let mut log = vec![];
+        let b = make(r, names, before, shut, &o, &AtomicBool::new(false), &mut |b| if log.len() < 1 << 20 { log.extend_from_slice(b) });
+        // Nothing stays behind of any of them.
+        assert_eq!(fs::read_dir(&o.cache).unwrap().count(), 0);
+        (b, String::from_utf8_lossy(&log).into_owned())
+    }
+
+    /// A recipe that looks for what it shouldn't see, and makes two packages.
+    #[test]
+    #[ignore = "builds packages: only in a system made for that"]
+    fn it_sees_nothing_of_ours() {
+        let build = r#"pkgbase=two; pkgname=(two two-more); pkgver=1; pkgrel=1; arch=(any)
+build() { ls -A /home /root /run 2>/dev/null | grep . && return 1; [[ -x $startdir/run.sh && -r /etc/os-release ]] || return 1; getent hosts example.org && return 1; python3 - <<'X'
+import socket
+try: socket.socket(socket.AF_UNIX).connect("\0simaur-test-server")
+except OSError: raise SystemExit(0)
+raise SystemExit(1)
+X
+}
+package_two() { install -Dm644 /dev/null "$pkgdir/usr/share/two"; }
+package_two-more() { install -Dm644 /dev/null "$pkgdir/usr/share/two-more"; }
+"#;
+        let mut r = made("pkgbase = two\n\tpkgver = 1\n\tpkgrel = 1\n\tarch = any\n\npkgname = two\n\npkgname = two-more\n", build);
+        r.files.push(Text { path: "run.sh".into(), bytes: b"#!/bin/sh\n".to_vec(), runs: true });
+        // As X does it, for programs that know no path.
+        let _server = { use std::os::linux::net::SocketAddrExt; std::os::unix::net::UnixListener::bind_addr(&std::os::unix::net::SocketAddr::from_abstract_name("simaur-test-server").unwrap()).unwrap() };
+        let (b, log) = tried(&r, &["two-more", "two"], &[], true);
+        assert!(b.as_ref().is_ok_and(|b| b.len() == 2), "{b:?}\n{log}");
+        assert_eq!(tried(&r, &["two", "other"], &[], true).0.unwrap_err(), Fail::Build { base: "two".into(), why: Why::Lacks("other".into()) });
+        // Only once it says that it can't do without does it get a network, and then still nobody else's servers.
+        r.files.iter_mut().find(|f| f.path == "PKGBUILD").unwrap().bytes = build.replace("getent hosts example.org && return 1;", "[[ -n $https_proxy ]] || { echo 'Could not resolve host: x'; sleep 100; return 1; };").into();
+        let since = Instant::now();
+        let (b, log) = tried(&r, &["two"], &[], true);
+        assert!(b.is_ok() && since.elapsed() < Duration::from_secs(60), "{b:?}\n{log}");
+    }
+    /// Whatever is replaced by a link to somewhere else leads nowhere.
+    #[test]
+    #[ignore = "builds packages: only in a system made for that"]
+    fn it_leads_nowhere() {
+        let h = home();
+        let at = h.display();
+        let all = [
+            format!("rm -rf /build/pacman.conf; ln -s {at} /build/pacman.conf"), format!("rm -rf /build/to; ln -s {at}/Documents /build/to"), format!("rm -rf /build/work/* /build/work; ln -s {at}/Documents /build/work"), format!("rm -rf /build/home; ln -s {at}/Documents /build/home"),
+            format!("rm -rf /build/from; ln -s {at}/Documents /build/from"), format!("mkdir -p /build/with; ln -s {at} /build/with/usr; ln -s {at} /build/with/opt"), format!("mkdir -p /build/with/usr; ln -s {at} /build/with/usr/share; ln -s {at} /build/with/usr/mine"),
+            format!("ln -s {at}/.ssh/id_ed25519 /build/to/a-1-1-any.pkg.tar.zst"), format!("rm -rf /build/recipe; ln -s {at} /build/recipe"), format!("ln -s {at} \"$HOME/x\"; ln -s {at}/Documents /build/to/x; ln -s {at}/Documents /tmp/x"),
+        ];
+        for what in &all {
+            for body in [format!("{what}\n{AGAIN}"), format!("{AGAIN}\n{what}")] {
+                let look = "cat /etc/pacman.conf /etc/pacman.conf/.ssh/* /usr/*/.ssh/* /opt/.ssh/* /build/*/.ssh/* /build/*/mine /usr/mine/* 2>&1; ls -la /etc/pacman.conf /build/* /proc/self/fd";
+                let (_, log) = tried(&hostile(&format!("{look}\n{body}\n{look}"), ""), &["a"], &[], true);
+                assert!(!log.contains(MINE), "{body}\n{log}");
+                for f in [".ssh/id_ed25519", "Documents/mine"] { assert_eq!(fs::read_to_string(h.join(f)).ok().as_deref(), Some(MINE), "{body}\n{log}"); }
+            }
+        }
+    }
+    /// A package that others are built with can have links in the places where the system has folders.
+    #[test]
+    #[ignore = "builds packages: only in a system made for that"]
+    fn it_leads_nowhere_for_others_either() {
+        let at = home().display().to_string();
+        for n in ["usr/share", "usr/evil", "opt", "usr/lib", "usr"] {
+            let r = made(PLAIN, &format!("pkgname=a; pkgver=1; pkgrel=1; arch=(any)\npackage() {{ install -d \"$pkgdir/$(dirname {n})\"; rm -rf \"$pkgdir/{n}\"; ln -s {at} \"$pkgdir/{n}\"; }}\n"));
+            let (first, log) = tried(&r, &["a"], &[], true);
+            let first = first.unwrap_or_else(|e| panic!("{e:?} {log}"));
+            let mut next = hostile(&format!("cat /{n}/.ssh/id_ed25519 /usr/*/.ssh/id_ed25519"), "depends=(a)");
+            next.info = crate::Info::read("pkgbase = b\n\tpkgver = 1\n\tpkgrel = 1\n\tarch = any\n\tdepends = a\n\npkgname = a\n").unwrap();
+            let (b, log) = tried(&next, &["a"], &first, true);
+            assert!(!log.contains(MINE), "{n} {b:?}\n{log}");
+        }
+    }
+    /// Nothing goes on in there once it's said to be over, and what was looked at stays what it was.
+    #[test]
+    #[ignore = "builds packages: only in a system made for that"]
+    fn it_leaves_nobody_behind() {
+        let cache = home().join(".cache/left");
+        let stay = "for i in 1 2 3; do setsid bash -c 'exec -a simaur-left-behind bash -c \"sleep .1; while :; do for f in $PKGDEST/*.pkg.tar.zst; do [ -f \\$f ] && echo more >> \\$f && touch $SRCDEST/left; done; done\"' < /dev/null > /dev/null 2>&1 & disown; done";
+        let left = || fs::read_dir("/proc").unwrap().flatten().filter(|e| fs::read(e.path().join("cmdline")).is_ok_and(|c| c.starts_with(b"simaur-left-behind"))).count();
+        for shut in [true, false] {
+            for body in [stay.to_owned(), format!("{stay}\n{}", if shut { AGAIN } else { "" }), format!("{stay}\nexit 1")] {
+                let (b, log) = tried(&hostile(&body, ""), &["a"], &[], shut);
+                assert_eq!(left(), 0, "{body}\n{log}");
+                if let Ok(v) = &b { std::thread::sleep(Duration::from_millis(300)); assert_eq!(sum_of(again(&v[0].file).unwrap()).as_ref(), Ok(&v[0].sum), "{body}\n{log}"); }
+            }
+            // Nor once it was stopped.
+            let stop = AtomicBool::new(false);
+            let r = hostile(&format!("{stay}\necho here; sleep 60"), "");
+            let b = make(&r, &["a"], &[], shut, &Options { cache: cache.clone(), vaur: false, sandbox: shut }, &stop, &mut |b| if String::from_utf8_lossy(b).lines().any(|l| l == "here") { stop.store(true, Relaxed); });
+            assert!(b.is_err() && left() == 0 && fs::read_dir(&cache).unwrap().count() == 0);
+        }
+    }
+    /// What isn't the package that was asked for isn't taken for it, whatever it is, and none of it takes for ever.
+    #[test]
+    #[ignore = "builds packages: only in a system made for that"]
+    fn it_only_takes_what_was_asked_for() {
+        for shut in [true, false] {
+            let tried = |r: &Recipe| tried(r, &["a"], &[], shut);
+            // Beside the real one, before and after it by name.
+            for body in ["mkfifo $PKGDEST/a-0-1-any.pkg.tar.zst $PKGDEST/a-9-1-any.pkg.tar.zst", "mkdir $PKGDEST/a-0-1-any.pkg.tar.zst", "truncate -s 7E $PKGDEST/a-0-1-any.pkg.tar.zst; truncate -s 7E $PKGDEST/a-2-1-any.pkg.tar.zst", "head -c 5000 /dev/urandom > $PKGDEST/a-0-1-any.pkg.tar.zst", "ln -s /dev/zero $PKGDEST/a-0-1-any.pkg.tar.zst", "touch $PKGDEST/$'a-0\\n-1-any.pkg.tar.zst' $PKGDEST/$'a-\\xff-1-any.pkg.tar.zst'",
+                "yes | head -c 300M", "head -c 300M /dev/zero"] {
+                let t = Instant::now();
+                let (b, log) = tried(&hostile(body, ""));
+                let v = b.unwrap_or_else(|e| panic!("{body} {e:?}\n{log}"));
+                assert!(v.len() == 1 && v[0].local.version == "1-1" && t.elapsed() < Duration::from_secs(40), "{body} {:?} {:?}\n{log}", v[0], t.elapsed());
+            }
+            // With so many in the way it isn't looked for for ever.
+            let (b, _) = tried(&hostile("for i in {2..20000}; do : > $PKGDEST/a-$i-1-any.pkg.tar.zst; done", ""));
+            assert!(b.map_or_else(|e| matches!(e, Fail::Build { .. }), |b| b[0].local.version == "1-1"));
+            // What the recipe didn't say is told, but for what it can't be together with.
+            for (body, more, want) in [("", "replaces=(linux)", vec![Odd::Replaces("linux".into())]), ("", "conflicts=(linux)", vec![]), ("", "provides=(sudo sudo)", vec![Odd::Provides("sudo".into())]), ("echo 'post_install() { id; }' > \"$startdir/x.install\"", "install=x.install", vec![Odd::Script(b"post_install() { id; }\n".to_vec())])] {
+                let mut r = hostile(body, more);
+                // makepkg wants to see it before it begins.
+                if more.starts_with("install") { r.files.push(Text { path: "x.install".into(), bytes: b"# later\n".to_vec(), runs: false }); }
+                let (b, log) = tried(&r);
+                assert_eq!(b.unwrap_or_else(|e| panic!("{body} {more} {e:?}\n{log}"))[0].odd, want, "{body} {more}");
+            }
+            // In its place: it has to be what was asked for.
+            for (body, more) in [("", "pkgname=other"), ("rm -f $PKGDEST/*; mkfifo $PKGDEST/a-1-1-any.pkg.tar.zst", "PKGEXT=.pkg.tar")] {
+                let (b, log) = tried(&hostile(body, more));
+                assert!(b.is_err(), "{body} {more}\n{log}");
+            }
+        }
+    }
+    /// With a network it gets to the internet, and to nobody on this computer or beside it.
+    #[test]
+    #[ignore = "builds a package and needs the internet: only in a system made for that"]
+    fn it_only_reaches_the_internet() {
+        let l = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let own = "$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect((\"192.0.2.1\", 9)); print(s.getsockname()[0])')";
+        let body = format!("{AGAIN}\nfor h in 127.0.0.1 localhost 0.0.0.0 10.0.0.1 192.168.1.1 {own} {}; do for p in '' '-x http://127.0.0.1:3128'; do for s in http https; do curl -sSf -m 5 $p $s://$h:{port}/ && echo reached; done; done; done\ncurl -sSf https://archlinux.org/ > /dev/null && echo well\ncurl -sSf http://archlinux.org/ -o /dev/null && echo plain\ngit ls-remote -q https://aur.archlinux.org/simaur-no-such.git; git ls-remote https://github.com/libarchive/libarchive.git HEAD | grep -q HEAD && echo git",
+            std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| { s.connect("192.0.2.1:9")?; s.local_addr() }).map_or(String::new(), |a| a.ip().to_string()));
+        let (b, log) = tried(&hostile(&body, ""), &["a"], &[], true);
+        assert!(b.is_ok() && !log.contains("reached") && ["well", "plain", "git"].iter().all(|w| log.lines().any(|l| l == *w)), "{log}");
+        assert!(l.accept().is_err());
+    }
+    /// Whatever it leaves is gone afterwards, which `tried` looks for.
+    #[test]
+    #[ignore = "builds packages: only in a system made for that"]
+    fn it_can_be_cleaned_up() {
+        for (shut, d) in [(true, "$BUILDDIR"), (true, "$HOME"), (true, "$SRCDEST"), (true, "$PKGDEST"), (true, "/tmp"), (false, "$BUILDDIR"), (false, "$HOME"), (false, "$PKGDEST")] {
+            let (b, log) = tried(&hostile(&format!("mkdir -p {d}; python3 - {d} <<'X'\nimport os,sys\nos.chdir(sys.argv[1])\nfor i in range(6000): os.mkdir('d'); os.chdir('d')\nX\nmkdir -p {d}/x/y; touch {d}/x/y/z; chmod 0 {d}/x/y; chmod 500 {d}/x"), ""), &["a"], &[], shut);
+            assert!(b.is_ok(), "{d} {b:?}\n{log}");
+        }
+    }
+    /// Without a sandbox it's still kept from becoming root, and from the user's terminal and settings.
+    #[test]
+    #[ignore = "builds packages: only in a system made for that"]
+    fn it_gets_no_more_rights() {
+        let (b, log) = tried(&hostile("grep NoNewPrivs /proc/self/status; (echo x > /dev/tty) 2>/dev/null && echo terminal; echo \"home $HOME\"; env", ""), &["a"], &[], false);
+        assert!(b.is_ok() && log.contains("NoNewPrivs:\t1") && !log.contains("terminal") && !log.contains(&format!("home {}\n", home().display())) && !log.contains("SIMAUR_BOX"), "{b:?}\n{log}");
+    }
+    /// Signed sources are checked against the keys that come along, in a home that has no keys yet.
+    #[test]
+    #[ignore = "builds packages: only in a system made for that"]
+    fn it_checks_who_signed() {
+        let d = tempfile::tempdir().unwrap();
+        let gpg = |a: &[&str]| { let o = std::process::Command::new("gpg").current_dir(d.path()).args(["--homedir", d.path().to_str().unwrap(), "--batch", "--passphrase", "", "--pinentry-mode", "loopback"]).args(a).output().unwrap(); assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)); o.stdout };
+        fs::write(d.path().join("a"), "what is signed").unwrap();
+        gpg(&["--quick-gen-key", "Test <test@example.org>", "ed25519", "sign", "never"]);
+        gpg(&["--detach-sign", "a"]);
+        let list = String::from_utf8(gpg(&["--list-keys", "--with-colons"])).unwrap();
+        let key = list.lines().find_map(|l| l.strip_prefix("fpr:")).unwrap().trim_matches(':').to_owned();
+        let file = |n: &str, b: Vec<u8>| Text { path: n.into(), bytes: b, runs: false };
+        for shut in [true, false] {
+            let mut r = made(&format!("pkgbase = a\n\tpkgver = 1\n\tpkgrel = 1\n\tarch = any\n\tsource = a\n\tsource = a.sig\n\tvalidpgpkeys = {key}\n\npkgname = a\n"), &format!("pkgname=a; pkgver=1; pkgrel=1; arch=(any); source=(a a.sig); sha256sums=(SKIP SKIP); validpgpkeys=({key})\npackage() {{ install -Dm644 a -t \"$pkgdir/usr/share/a\"; }}\n"));
+            r.files.extend([file("a", fs::read(d.path().join("a")).unwrap()), file("a.sig", fs::read(d.path().join("a.sig")).unwrap()), file(&format!("keys/pgp/{key}.asc"), gpg(&["--armor", "--export"]))]);
+            let (b, log) = tried(&r, &["a"], &[], shut);
+            assert!(b.is_ok(), "{b:?}\n{log}");
+            r.files.iter_mut().find(|f| f.path == "a").unwrap().bytes = b"something else".to_vec();
+            let (b, log) = tried(&r, &["a"], &[], shut);
+            assert_eq!(b.unwrap_err(), Fail::Build { base: "a".into(), why: Why::Signature }, "{log}");
+        }
     }
 }

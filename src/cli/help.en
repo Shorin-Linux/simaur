@@ -1,0 +1,26 @@
+simaur: installs packages from the AUR and the repositories
+
+Usage:
+  simaur install PACKAGE...      install packages, except those that are up to date
+  simaur install --from FOLDER   install what fetch has saved
+  simaur plan PACKAGE...         show what would be installed
+  simaur fetch PACKAGE... FOLDER save the plan and the build files to a folder
+  simaur updates                 list the AUR packages that can be updated
+  simaur update                  update the AUR packages
+
+Options:
+  -y, --yes                      install without asking
+  -q, --quiet                    write the output of pacman and makepkg to a log
+      --unsafe PACKAGE           allow a package that VAUR rated unsafe, may be repeated
+      --sandbox                  stop if there's no sandbox
+      --sudo PROGRAM             the program to become root with, sudo by default
+      --user USER                as root: the user to build as, a temporary one by default
+      --id ID                    with --from: stop if what was saved has changed
+      --json                     print JSON, for plan, fetch and updates
+  -h, --help                     show this help
+  -V, --version                  show the version
+
+Exit codes:
+  0 success  1 other error  2 usage  3 not agreed to  4 package not found  5 unsafe package
+  6 dependencies or conflict  7 network  8 build failed  9 no root privileges  10 database locked
+  11 disk full  12 differs from the plan  13 system update needed  14 no sandbox  130 cancelled

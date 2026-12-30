@@ -1,0 +1,76 @@
+//! What the command is told.
+
+use std::path::{Path, PathBuf};
+
+use super::words::tr;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum What { Install, Plan, Fetch, Updates, Update, AsRoot, Help, Version }
+use What::*;
+
+#[derive(PartialEq, Debug)]
+pub struct Args { pub what: What, pub names: Vec<String>, /** Where `fetch` puts it, or `--from` has it. */ pub dir: Option<PathBuf>, pub id: Option<String>, pub unsafe_too: Vec<String>, pub yes: bool, pub quiet: bool, pub json: bool, pub sandbox: bool, pub sudo: Vec<String>, pub user: Option<String> }
+
+/// What each command takes. What it's called with otherwise is an error.
+const COMMANDS: [(&str, What, &[&str]); 6] = [
+    ("install", Install, &["--from", "--id", "--unsafe", "--yes", "--quiet", "--sandbox", "--sudo", "--user"]), ("plan", Plan, &["--json", "--sandbox", "--user"]), ("fetch", Fetch, &["--json", "--sandbox", "--user"]),
+    ("updates", Updates, &["--json", "--user"]), ("update", Update, &["--unsafe", "--yes", "--quiet", "--sandbox", "--sudo", "--user"]), ("as-root", AsRoot, &[]),
+];
+const SHORT: [(char, &str); 4] = [('y', "--yes"), ('q', "--quiet"), ('h', "--help"), ('V', "--version")];
+const VALUED: [&str; 5] = ["--from", "--id", "--unsafe", "--sudo", "--user"];
+
+/// Or what's wrong with it.
+pub fn read(v: impl Iterator<Item = String>) -> Result<Args, String> {
+    let (mut a, mut words, mut given) = (Args { what: Help, names: vec![], dir: None, id: None, unsafe_too: vec![], yes: false, quiet: false, json: false, sandbox: false, sudo: vec!["sudo".into()], user: None }, vec![], vec![]);
+    let (mut v, mut over) = (v, false);
+    while let Some(w) = v.next() {
+        if over || w == "-" || !w.starts_with('-') { words.push(w); continue; }
+        if w == "--" { over = true; continue; }
+        let mut options = vec![];
+        if w.starts_with("--") { options.push(w.split_once('=').map_or((w.clone(), None), |(k, v)| (k.into(), Some(v.to_owned())))); }
+        else { for c in w[1..].chars() { options.push((SHORT.iter().find(|s| s.0 == c).map_or_else(|| format!("-{c}"), |s| s.1.into()), None)); } }
+        for (k, value) in options {
+            let value = if VALUED.contains(&&*k) { value.or_else(|| v.next()).filter(|v| !v.is_empty()).ok_or_else(|| tr!("选项 {k} 缺少参数。", "option {k} needs a value."))? } else if value.is_some() { return Err(tr!("选项 {k} 不接受参数。", "option {k} takes no value.")) } else { String::new() };
+            match &*k {
+                "--from" => a.dir = Some(value.into()), "--id" => a.id = Some(value), "--unsafe" => a.unsafe_too.push(value), "--sudo" => a.sudo = value.split_whitespace().map(str::to_owned).collect(), "--user" => a.user = Some(value),
+                "--yes" => a.yes = true, "--quiet" => a.quiet = true, "--json" => a.json = true, "--sandbox" => a.sandbox = true,
+                "--help" => return Ok(Args { what: Help, ..a }), "--version" => return Ok(Args { what: Version, ..a }),
+                _ => return Err(tr!("未知选项 {k}。", "unknown option {k}.")),
+            }
+            given.push(k);
+        }
+    }
+    let mut words = words.into_iter();
+    let Some(c) = words.next() else { return Err(tr!("未指定命令。", "no command given.")) };
+    let Some((name, what, takes)) = COMMANDS.into_iter().find(|k| k.0 == c) else { return Err(tr!("未知命令 {c}。", "unknown command {c}.")) };
+    if let Some(k) = given.iter().find(|k| !takes.contains(&&***k)) { return Err(tr!("命令 {name} 不支持选项 {k}。", "{name} has no option {k}.")); }
+    (a.what, a.names) = (what, words.collect());
+    if what == Fetch { a.dir = a.names.pop().map(Into::into); }
+    let from = what == Install && a.dir.is_some();
+    if a.sudo.is_empty() { return Err(tr!("选项 --sudo 缺少参数。", "option --sudo needs a value.")); }
+    if a.id.is_some() && !from { return Err(tr!("选项 --id 需要与 --from 一起使用。", "option --id needs --from.")); }
+    if from || matches!(what, Updates | Update | AsRoot) { if !a.names.is_empty() { return Err(tr!("此时不能指定软件包。", "no packages can be named here.")); } }
+    else if a.names.is_empty() { return Err(if what == Fetch { tr!("请指定软件包和目录。", "name the packages and a folder.") } else { tr!("未指定软件包。", "no packages given.") }); }
+    // Whoever this becomes may be somewhere else.
+    if let Some(d) = &mut a.dir { *d = std::path::absolute(&*d).unwrap_or_else(|_| Path::new("/").join(&*d)); }
+    Ok(a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn of(s: &str) -> Result<Args, String> { read(s.split_whitespace().map(str::to_owned)) }
+    #[test]
+    fn what_it_is_told() {
+        let a = of("install -yq a --unsafe b --unsafe=c b -- -c").unwrap();
+        assert_eq!((a.what, a.yes, a.quiet, a.json, a.names.join(" "), a.unsafe_too.join(" ")), (Install, true, true, false, "a b -c".into(), "b c".into()));
+        let a = of("fetch a b --json /tmp/x").unwrap();
+        assert_eq!((a.what, a.names.len(), a.dir), (Fetch, 2, Some("/tmp/x".into())));
+        assert!(of("fetch a x").unwrap().dir.unwrap().is_absolute());
+        let a = of("--from=/x install --id 12").unwrap();
+        assert_eq!((a.dir, a.id, a.names.len()), (Some("/x".into()), Some("12".into()), 0));
+        assert_eq!((of("install --help").unwrap().what, of("-V").unwrap().what, of("update").unwrap().what), (Help, Version, Update));
+        for no in ["", "remove a", "install", "install --json a", "install --id 1 a", "install --from /x a", "install --from", "install --unsafe", "install --yes=1 a", "install -x a", "install --what a", "fetch a", "fetch", "plan", "plan --yes a", "updates a", "update a", "as-root --yes", "as-root a", "-y"] { assert!(of(no).is_err(), "{no}"); }
+        assert!(read(["install", "--sudo", " ", "a"].map(str::to_owned).into_iter()).is_err());
+    }
+}

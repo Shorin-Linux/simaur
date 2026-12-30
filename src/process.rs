@@ -60,6 +60,8 @@ pub fn watched(p: &str) -> Command {
             let child = well(libc::fork())?;
             if child == 0 {
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                // The user's terminal is out of reach from another session, so nobody can ask them there for a password or type something for them.
+                libc::setsid();
                 libc::sigprocmask(libc::SIG_SETMASK, &before, std::ptr::null_mut());
                 return Ok(());
             }

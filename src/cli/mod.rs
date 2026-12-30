@@ -1,0 +1,202 @@
+//! From what it was told to how it ended.
+
+mod args;
+mod user;
+mod words;
+
+use std::fs::{self, File};
+use std::io::{self, IsTerminal, Write};
+use std::os::fd::AsFd;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+use simaur::{Built, Fail, Options, Plan, Root, Updates, Verdict};
+
+use args::{Args, What};
+use user::User;
+use words::{code, failed, tr};
+
+static STOP: AtomicBool = AtomicBool::new(false);
+extern "C" fn stop(_: i32) { STOP.store(true, Relaxed); }
+
+const USAGE: u8 = 2;
+const REFUSED: u8 = 3;
+const UNSAFE: u8 = 5;
+/// As many logs are kept.
+const LOGS: usize = 10;
+
+/// How it's said: with a tag, and what's gone wrong apart from the rest.
+fn say(tag: (&str, &str), colour: &str, err: bool, s: &str) {
+    let t = if words::chinese() { tag.0 } else { tag.1 };
+    let is = if err { io::stderr().is_terminal() } else { io::stdout().is_terminal() };
+    let l = if is { format!("\x1b[1;{colour}m[{t}]\x1b[0m {s}\n") } else { format!("[{t}] {s}\n") };
+    // Whoever listened may be gone, which is no reason to stop half way.
+    if err { io::stderr().write_all(l.as_bytes()).ok(); } else { io::stdout().write_all(l.as_bytes()).ok(); }
+}
+fn note(s: &str) { say(("消息", "info"), "34", false, s); }
+fn done(s: &str) { say(("成功", "done"), "32", false, s); }
+fn warn(s: &str) { say(("注意", "note"), "33", true, s); }
+fn wrong(s: &str) { say(("错误", "error"), "31", true, s); }
+fn put(s: &str) { io::stdout().write_all(s.as_bytes()).and_then(|()| io::stdout().flush()).ok(); }
+fn colour() -> bool { io::stdout().is_terminal() }
+
+/// Why it ends, as a number, once that has been said.
+struct Over(u8);
+impl From<Fail> for Over { fn from(f: Fail) -> Self { wrong(&failed(&f)); Over(code(&f)) } }
+
+pub fn main() -> u8 {
+    let a = match args::read(std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned())) { Ok(a) => a, Err(e) => { wrong(&e); eprint!("{}", tr!("请运行 simaur --help 查看用法。\n", "Run simaur --help for the usage.\n")); return USAGE; } };
+    match a.what {
+        What::Help => { put(&words::help()); return 0; }
+        What::Version => { put(concat!("simaur ", env!("CARGO_PKG_VERSION"), "\n")); return 0; }
+        What::AsRoot => return u8::from(!simaur::serve()),
+        _ => {}
+    }
+    // SAFETY: the handler only sets a flag. Whatever waits is woken, and looks at it.
+    unsafe {
+        let mut s: libc::sigaction = std::mem::zeroed();
+        s.sa_sigaction = stop as *const () as usize;
+        for n in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] { libc::sigaction(n, &s, std::ptr::null_mut()); }
+    }
+    match Run::new(a).and_then(|mut r| r.go()) { Ok(()) => 0, Err(Over(n)) => n }
+}
+
+struct Run { a: Args, o: Options, user: Option<User>, /** This program itself. */ me: PathBuf, log: Option<(PathBuf, File)> }
+impl Run {
+    fn new(a: Args) -> Result<Run, Over> {
+        let usage = |s: String| { wrong(&s); Over(USAGE) };
+        let me = std::env::current_exe().map_err(Fail::from)?;
+        let root = user::is_root();
+        if a.user.is_some() && !root { return Err(usage(tr!("只有以 root 身份运行时才能使用 --user。", "--user is only for root."))); }
+        let var = |k| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
+        let cache = if root { "/var/cache/simaur".into() } else { var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache"))).ok_or_else(|| usage(tr!("未设置 HOME。", "HOME isn't set.")))?.join("simaur") };
+        let log = if a.quiet { Some(log(&cache)?) } else { None };
+        let user = if root { Some(User::new(a.user.as_deref()).map_err(|e| { wrong(&e); Over(1) })?) } else { None };
+        let o = Options::new(user.as_ref().and_then(|u| Some(u.room.as_ref()?.path().to_owned())).unwrap_or(cache));
+        Ok(Run { a, o, user, me, log })
+    }
+    fn go(&mut self) -> Result<(), Over> {
+        match self.a.what {
+            What::Plan | What::Fetch => {
+                let p = self.for_json(|r| { r.shut_in()?; let p = simaur::plan(&r.a.names, &r.o, &STOP)?; if let Some(d) = &r.a.dir { r.rooted(|| p.save(d))?; } Ok(p) })?;
+                if self.a.json { put(&(p.json()?.write() + "\n")); } else { put(&words::plan(&p, colour())); self.warn_about(&p); if let Some(d) = &self.a.dir { done(&tr!("已保存到 {}", "saved to {}", d.display())); } }
+                Ok(())
+            }
+            What::Updates => {
+                let u = self.for_json(|r| simaur::updates(&r.o, &STOP))?;
+                if self.a.json { put(&(u.json().write() + "\n")); } else { self.show(&u); }
+                Ok(())
+            }
+            What::Update => {
+                self.shut_in()?;
+                let u = simaur::updates(&self.o, &STOP)?;
+                self.show(&u);
+                let all: Vec<_> = u.list.iter().filter(|u| !u.ignored).collect();
+                let (no, yes): (Vec<_>, Vec<_>) = all.into_iter().partition(|u| matches!(u.verdict, Verdict::Unsafe { .. }) && !self.a.unsafe_too.contains(&u.name));
+                let names = |v: &[&simaur::Update]| v.iter().map(|u| u.name.clone()).collect::<Vec<_>>();
+                if !yes.is_empty() { let p = u.plan(&names(&yes), &self.o, &STOP)?; self.install(&p)?; }
+                if no.is_empty() { return Ok(()); }
+                wrong(&tr!("以下软件包被 VAUR 判定为不安全，未更新：{}", "not updated, as VAUR rated them unsafe: {}", names(&no).join(" ")));
+                Err(Over(UNSAFE))
+            }
+            _ => {
+                self.shut_in()?;
+                let p = match self.a.dir.clone() { Some(d) => self.rooted(|| Plan::load(&d, self.a.id.as_deref()))?, None => simaur::plan(&self.a.names, &self.o, &STOP)? };
+                let is_done = if self.a.dir.is_some() { p.is_done() } else { p.repository.is_empty() && p.aur.is_empty() };
+                if is_done { note(&if p.current.is_empty() { tr!("已安装，无需更新：{}", "installed and up to date: {}", p.names.join(" ")) } else { words::current(&p.current) }); return Ok(()); }
+                self.install(&p)
+            }
+        }
+    }
+    /// Another program gets to know what went wrong the same way as all else.
+    fn for_json<T>(&self, f: impl FnOnce(&Self) -> Result<T, Fail>) -> Result<T, Over> { f(self).map_err(|e| { if self.a.json { put(&(words::json(&e).write() + "\n")); } e.into() }) }
+    fn shut_in(&self) -> Result<(), Fail> { if self.a.sandbox && !self.o.sandbox { Err(Fail::Sandbox) } else { Ok(()) } }
+    fn rooted<T>(&self, f: impl FnOnce() -> T) -> T { match &self.user { Some(u) => u.as_root(f), None => f() } }
+    fn show(&self, u: &Updates) {
+        if u.list.is_empty() { note(&tr!("AUR 软件包均为最新版本。", "all AUR packages are up to date.")); } else { put(&words::updates(u, colour())); }
+        if !u.missing.is_empty() { warn(&tr!("AUR 中没有以下已安装的软件包：{}", "these installed packages aren't in the AUR: {}", u.missing.join(" "))); }
+    }
+    fn warn_about(&self, p: &Plan) { if !p.aur.is_empty() && !p.sandbox { warn(&tr!("沙盒不可用，AUR 软件包将在沙盒外构建。", "no sandbox available. AUR packages are built outside of one.")); } }
+
+    fn install(&mut self, p: &Plan) -> Result<(), Over> {
+        put(&words::plan(p, colour()));
+        self.warn_about(p);
+        let bad: Vec<&str> = p.aur.iter().filter(|a| matches!(a.recipe.verdict, Verdict::Unsafe { .. }) && !self.a.unsafe_too.iter().any(|n| *n == a.recipe.base || a.packages.iter().any(|q| q.0 == *n))).map(|a| a.packages[0].0.as_str()).collect();
+        if !bad.is_empty() { wrong(&tr!("以下软件包被 VAUR 判定为不安全，未安装：{}。如果仍要安装，请使用 --unsafe 指定。", "not installed, as VAUR rated these unsafe: {}. Name them with --unsafe to install them anyway.", bad.join(" "))); return Err(Over(UNSAFE)); }
+        if !self.a.yes { ask()?; }
+        let mut root = Root::start(&mut self.as_root()?)?;
+        let mut built = vec![];
+        let r = self.steps(p, &mut root, &mut built);
+        let gone = root.end();
+        if !gone.is_empty() { note(&tr!("已移除构建依赖：{}", "removed build dependencies: {}", gone.join(" "))); }
+        // Of what was to be built, one that was there before may still be the old one.
+        let has = simaur::locals();
+        let of = |n: &str| has.iter().find(|l| l.name == n);
+        let (mut yes, mut no) = (vec![], vec![]);
+        for q in &p.repository { if q.why == simaur::For::Asked { if of(&q.item.name).is_some() { yes.push(q.item.name.as_str()) } else { no.push(q.item.name.as_str()) } } }
+        for (n, w) in p.aur.iter().flat_map(|a| &a.packages) { if *w == simaur::For::Asked { if of(n).is_some_and(|l| built.iter().any(|b: &Built| b.local.name == *n && b.local.version == l.version)) { yes.push(n) } else { no.push(n) } } }
+        if !yes.is_empty() { done(&tr!("已安装：{}", "installed: {}", yes.join(" "))); }
+        if !no.is_empty() { wrong(&tr!("未安装：{}", "not installed: {}", no.join(" "))); }
+        if let (Err(_), Some((l, _))) = (&r, &self.log) { note(&tr!("日志：{}", "log: {}", l.display())); }
+        r
+    }
+    fn steps(&mut self, p: &Plan, root: &mut Root, built: &mut Vec<Built>) -> Result<(), Over> {
+        let tell = &mut |t| if let Some(s) = words::told(t) { note(&s) };
+        for a in p.before() {
+            note(&if a.aside { tr!("正在安装依赖", "installing dependencies") } else { tr!("正在安装 {}", "installing {}", a.want.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ")) });
+            root.run(&a, &STOP, tell)?;
+        }
+        let mut end = None;
+        for (n, part) in p.aur.iter().enumerate() {
+            note(&tr!("正在构建 {}（{}/{}）", "building {} ({}/{})", part.recipe.base, n + 1, p.aur.len()));
+            if let Some(u) = &mut self.user { u.is_known(); }
+            let had = built.len();
+            let log = self.log.as_ref().map(|l| &l.1);
+            let out = &mut |b: &[u8]| { match log { Some(mut l) => l.write_all(b), None => io::stdout().write_all(b).and_then(|()| io::stdout().flush()) }.ok(); };
+            let r = p.build(n, built, &self.o, &STOP, out).and_then(|()| {
+                for b in &built[had..] { for o in &b.odd { warn(&words::odd(&b.local.name, o)); } }
+                for a in p.after(n, built) { note(&tr!("正在安装 {}", "installing {}", a.want.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" "))); root.run(&a, &STOP, tell)?; }
+                Ok(())
+            });
+            // What others need may still be built if one of them can't be, unless nothing can.
+            if let Err(f) = r { match f { Fail::Stopped | Fail::Space | Fail::Locked | Fail::Sandbox | Fail::Root => return Err(f.into()), f => { let o = Over::from(f); end.get_or_insert(o); } } }
+        }
+        end.map_or(Ok(()), Err)
+    }
+    /// How this program is started again as root.
+    fn as_root(&self) -> Result<Command, Over> {
+        let mut c = if self.user.is_some() { let mut c = Command::new(&self.me); User::start_as_root(&mut c); c } else { let mut c = Command::new(&self.a.sudo[0]); c.args(&self.a.sudo[1..]).arg(&self.me); c };
+        let to = match &self.log { Some((_, f)) => f.try_clone().map(Stdio::from), None => io::stdout().as_fd().try_clone_to_owned().map(Stdio::from) };
+        c.arg("as-root").stderr(to.map_err(Fail::from)?);
+        Ok(c)
+    }
+}
+/// Whether it's to go on. Only somebody at a terminal can say so.
+fn ask() -> Result<(), Over> {
+    if !io::stdin().is_terminal() { wrong(&tr!("无法在非交互环境中确认安装，请使用 --yes。", "can't ask without a terminal. Use --yes.")); return Err(Over(REFUSED)); }
+    let s = tr!("是否继续安装？[Y/n] ", "Install? [Y/n] ");
+    put(&if colour() { format!("\x1b[1;33m{s}\x1b[0m") } else { s });
+    let mut f = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+    // SAFETY: a descriptor of ours.
+    while unsafe { libc::poll(&mut f, 1, 100) } < 1 { if STOP.load(Relaxed) { put("\n"); return Err(Fail::Stopped.into()); } }
+    let mut l = String::new();
+    let n = io::stdin().read_line(&mut l).unwrap_or(0);
+    if n > 0 && matches!(l.trim().to_lowercase().as_str(), "" | "y" | "yes") { return Ok(()); }
+    if n == 0 { put("\n"); }
+    note(&tr!("已取消安装。", "nothing was installed."));
+    Err(Over(REFUSED))
+}
+/// A new file for all that others say, in place of the oldest ones.
+fn log(cache: &std::path::Path) -> Result<(PathBuf, File), Fail> {
+    let d = cache.join("log");
+    fs::create_dir_all(&d)?;
+    let mut old: Vec<PathBuf> = fs::read_dir(&d)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "log")).collect();
+    old.sort();
+    for p in old.iter().rev().skip(LOGS - 1) { fs::remove_file(p).ok(); }
+    let (mut t, now) = (unsafe { std::mem::zeroed::<libc::tm>() }, unsafe { libc::time(std::ptr::null_mut()) });
+    // SAFETY: both are ours.
+    unsafe { libc::localtime_r(&now, &mut t); }
+    let p = d.join(format!("{:04}{:02}{:02}-{:02}{:02}{:02}-{}.log", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, std::process::id()));
+    Ok((p.clone(), File::options().append(true).create(true).open(&p)?))
+}

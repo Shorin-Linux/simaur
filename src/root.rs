@@ -348,7 +348,9 @@ fn failed(out: &str, of: &dyn Fn(&str, &str) -> String) -> Fail {
     if out.contains("requested URL returned error: 404") { return Fail::Outdated(vec![]); }
     if alpm("failed to retrieve some files") { return Fail::Offline; }
     if alpm("invalid or corrupted package") { return Fail::Outdated(vec![]); }
-    Fail::Other(clean(out.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("pacman")))
+    // What went wrong comes last but for how many weren't installed then, which begins like nothing else.
+    let begin = of("pacman", "error: ");
+    Fail::Other(clean(out.lines().rfind(|l| l.starts_with(&begin)).map(|l| &l[begin.len()..]).or_else(|| out.lines().rfind(|l| !l.trim().is_empty())).unwrap_or("pacman")))
 }
 
 /// Remembers what's to go once nobody builds anything any more, and that it isn't there yet. Only for whoever has a share in `RUNS`.
@@ -446,7 +448,7 @@ mod tests {
         for (s, f) in [
             ("error: failed to synchronize all databases (unable to lock database)", Fail::Locked), ("error: Partition / too full: 9 blocks needed, 1 blocks free\nerror: failed to commit transaction (not enough free disk space)", Fail::Space),
             ("error: failed to commit transaction (conflicting files)\nsimv: /usr/bin/simv exists in filesystem (owned by other)", Fail::Files), ("error: failed retrieving file 'x.pkg.tar.zst' from mirror : The requested URL returned error: 404\nerror: failed to commit transaction (failed to retrieve some files)", Fail::Outdated(vec![])),
-            ("error: failed retrieving file 'x.pkg.tar.zst' from mirror : Could not resolve host: mirror\nerror: failed to commit transaction (failed to retrieve some files)", Fail::Offline), ("error: x: signature from \"A <a@b>\" is unknown trust\nerror: failed to commit transaction (invalid or corrupted package (PGP signature))", Fail::Outdated(vec![])), ("a\nerror: what is this\n\n", Fail::Other("error: what is this".into())),
+            ("error: failed retrieving file 'x.pkg.tar.zst' from mirror : Could not resolve host: mirror\nerror: failed to commit transaction (failed to retrieve some files)", Fail::Offline), ("error: x: signature from \"A <a@b>\" is unknown trust\nerror: failed to commit transaction (invalid or corrupted package (PGP signature))", Fail::Outdated(vec![])), ("a\nerror: what is this\nnothing done\n\n", Fail::Other("what is this".into())), ("a\n\n", Fail::Other("a".into())),
         ] { assert_eq!(failed(s, &same), f, "{s}"); }
         assert_eq!(failed("错误：无法提交处理 (有冲突的文件)", &|_, s| if s == "conflicting files" { "有冲突的文件".into() } else { s.into() }), Fail::Files);
         assert_eq!(translated("nowhere", "as it is"), "as it is");
