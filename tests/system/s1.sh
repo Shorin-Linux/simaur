@@ -53,4 +53,15 @@ P
 SAYS="1. z-name 1-1" t "there's one in the AUR" 0 simaur plan z-name; echo 503 > /tmp/aur-bad
 NOT="o-prov z-name o-real" t "nothing else is taken for it" 7 $I z-name o-real; HAS=o-real NOT=o-prov SAYS="left out z-name: aur.archlinux.org" t "with --keep-going the rest is installed" 7 $I -k z-name o-real; HAS=o-real t "one of just that name in a repository" 0 $I o-real
 pacman -S --noconfirm o-prov > /dev/null 2>&1; SAYS="weren't checked for newer versions: z-name" t "something that's there stands for it" 0 $I z-name; rm /tmp/aur-bad; drop o-prov o-real
+echo "--- it moves on while it's installed"
+own o-dep 3-1 0; own o-extra 1-1 0; aur <<'P'
+add('z-own', p('z-own', more='depends=(o-dep)'))
+P
+mv /usr/bin/pacman /usr/bin/pacman.is; printf '#!/bin/bash\n/usr/bin/pacman.is "$@"; c=$?; [ "$1" != -Sw ] || SIMAUR_BOX=1 PATH=/usr/bin python3 -I /t/repo.py make /srv/own o-dep 4-1 0 "" "depend = o-extra"; exit $c\n' > /usr/bin/pacman; chmod +x /usr/bin/pacman
+NOT="o-dep o-extra z-own" SAYS="differs from the plan" t "after pacman was asked what it would do" 12 $I z-own; mv /usr/bin/pacman.is /usr/bin/pacman; HAS="o-dep o-extra z-own" t "and the next time" 0 $I z-own; drop z-own
+aur <<'P'
+add('z-ahead', p('z-ahead'))
+P
+HAS=z-ahead t "one of the AUR's" 0 $I z-ahead; aur <<< "info['z-ahead']['Version'] = '2-1'"
+NEVER="building" SAYS="up to date: z-ahead" t "the AUR says there's a newer one, but doesn't have it" 0 $I z-ahead; NEVER="building" t "nor for an update" 0 simaur update --yes; SAYS="building" t "unless it's wanted" 0 $I --rebuild z-ahead; drop z-ahead
 over

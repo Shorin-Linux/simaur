@@ -322,6 +322,8 @@ impl Job {
         let get = self.files.is_empty();
         let (now, l) = (pacman::plan_by(if get { "-Sp" } else { "-Up" }, what)?, locals());
         self.agrees(&now, &l)?;
+        // pacman's lists may be others by the time it's called again, and then it would take what nobody has agreed to.
+        let what: &[String] = &if get { self.want.iter().map(|(w, _)| format!("{}/{}={}", w.repo, w.name, w.version)).collect() } else { what.to_vec() };
         // Downloading can be stopped, and does nothing to the system.
         let loads: Vec<(u64, String)> = now.iter().filter(|f| f.size > 0 && f.item.repo != "local").map(|f| (f.size, f.file.clone())).collect();
         if !loads.is_empty() { let mut l = Load::new(&loads); pacman_does(&["-Sw"], what, Some(input), set, &mut || l.tell())?; }
@@ -438,6 +440,8 @@ fn failed(out: &str, of: &dyn Fn(&str, &str) -> String) -> Fail {
     if out.contains("requested URL returned error: 404") { return Fail::Outdated(vec![]); }
     if alpm("failed to retrieve some files") { return Fail::Offline; }
     if alpm(DAMAGED) { return Fail::Other(DAMAGED.into()); }
+    // Just this version isn't there any more.
+    if of("pacman", "target not found: %s\n").split_once("%s").is_some_and(|(a, _)| out.lines().any(|l| l.contains(a) && l.contains('='))) { return Fail::Changed; }
     // Whoever signed it isn't known yet.
     if alpm("invalid or corrupted package (PGP signature)") { return Fail::Outdated(vec![]); }
     // What went wrong comes last but for how many weren't installed then, which begins like nothing else.

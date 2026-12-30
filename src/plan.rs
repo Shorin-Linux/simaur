@@ -214,13 +214,20 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     let (others, none): (Vec<_>, Vec<_>) = asked.into_iter().partition(|n| some.contains(n));
     missing.extend(none);
     if !missing.is_empty() { return Err(No { why: Fail::Missing(missing.iter().map(|n| clean(n)).collect()), of: missing }); }
+    fetch(&mut p.aur, &far, ask).map_err(|(why, n)| No { why, of: vec![n] })?;
+    // The AUR may say that there's a newer one before it hands it out.
+    if !p.rebuild {
+        let is_same = |p: &Part, n: &str| have(n).filter(|l| !p.recipe.is_moving() && !is_newer(&p.recipe.info.version, l, ask.o));
+        far.retain(|f| { let l = p.aur.iter().find(|p| p.recipe.base == f.base).and_then(|p| is_same(p, &f.name)); p.current.extend(l.map(as_it_is)); l.is_none() });
+        for a in &mut p.aur { a.packages.retain(|n| far.iter().any(|f| f.name == n.0)); }
+        p.aur.retain(|a| !a.packages.is_empty());
+    }
     let asked: Vec<String> = far.iter().map(|f| f.name.clone()).collect();
     let is_own = |f: &pacman::Far| targets.contains(&f.item.name) || others.iter().any(|d| f.local.serves(d));
 
     let first = with(&targets, &others, &[])?;
     // What pacman would choose for these isn't sure yet, so whoever else needs some of that says so.
     let base: Vec<Local> = l.iter().cloned().chain(first.iter().filter(|f| targets.contains(&f.item.name)).map(|f| f.local.clone())).collect();
-    fetch(&mut p.aur, &far, ask).map_err(|(why, n)| No { why, of: vec![n] })?;
     let mut served: Vec<String> = vec![];
     loop {
         if ask.stop.load(Relaxed) { return Err(Fail::Stopped.into()); }
@@ -379,7 +386,9 @@ impl Plan {
         let ask = Ask::alone(&o, &room, stop, self.aur.iter().map(|p| &p.recipe));
         // So is which of them there's something newer of.
         ask.known().moved.extend(self.current.iter().map(|c| (c.name.clone(), false)).chain(asked.iter().map(|n| (n.clone(), true))));
-        let p = planned(Wish { names: &names, renew: false, asdeps: self.asdeps, partial: false }, &ask)?;
+        let mut p = planned(Wish { names: &names, renew: false, asdeps: self.asdeps, partial: false }, &ask)?;
+        // Somebody may have begun to build with one of them since.
+        if self.asdeps { p.mark.retain(|m| self.has_mark(m)); }
         if !p.is_within(self) { return Err(Fail::Changed); }
         let choices = self.choices.iter().filter(|c| p.repository.iter().any(|q| q.item.name == c.from[0].name) || p.aur.iter().any(|a| a.packages.iter().any(|q| q.0 == c.from[0].name))).cloned().collect();
         Ok(Plan { left: self.left.clone(), unchecked: self.unchecked.clone(), choices, ..p })
@@ -391,8 +400,10 @@ impl Plan {
         self.repository.iter().all(|p| o.repository.iter().any(|q| q.item == p.item && fits(p.why, q.why)))
             && self.aur.iter().all(|a| o.aur.iter().any(|b| b.recipe == a.recipe && a.packages.iter().all(|p| b.packages.iter().any(|q| q.0 == p.0 && fits(p.1, q.1)))))
             && self.remove.iter().all(|g| o.remove.iter().any(|h| (&h.name, &h.version) == (&g.name, &g.version)))
-            && self.mark.iter().all(|m| o.mark.iter().any(|n| n.name == m.name) || o.repository.iter().any(|p| p.item.name == m.name && p.why == For::Asked))
+            && self.mark.iter().all(|m| o.has_mark(m))
     }
+    /// Whether that one is to stay by what was asked for.
+    fn has_mark(&self, m: &Item) -> bool { self.mark.iter().any(|n| n.name == m.name) || self.repository.iter().any(|p| p.item.name == m.name && p.why == For::Asked) }
     fn reason(&self, w: For) -> Reason { match w { For::Asked if self.asdeps => Reason::Other, For::Asked => Reason::Own, _ => Reason::Aside } }
     /// What has to be run as root before anything is built, if there's something: installs what's from pacman's repositories, and marks what's there already.
     pub fn before(&self) -> Option<Action<'_>> {
