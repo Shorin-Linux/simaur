@@ -195,8 +195,8 @@ impl Up {
             if far.is_empty() && !all.is_empty() { Err(near()) } else { Ok(far) }
         };
         let Some((kind, at, who)) = by else { return first(&looked()?) };
-        // Which address a name has there is the proxy's to say. What's looked up here is often wrong where one is needed.
-        if number { looked()?; }
+        // Which address a name has there is the proxy's to say. What's looked up here is often wrong where one is needed. So only what's near by its very name is refused, and numbers that a proxy might read in another way.
+        if number { host.parse::<IpAddr>().map_err(|_| near())?; looked()?; } else if !host.contains('.') || [".local", ".internal"].iter().any(|e| host.ends_with(e)) { return Err(near()); }
         let mut s = first(&at.to_socket_addrs()?.collect::<Vec<_>>())?;
         s.set_read_timeout(Some(SOON))?;
         match kind { Kind::Http => through_http(&mut s, host, port, who.as_ref()), Kind::Socks => through_socks(&mut s, host, port, who.as_ref()) }?;
@@ -339,6 +339,11 @@ mod tests {
             for h in ["127.0.0.1", "localhost", "x.localhost", "127.1", "2130706433", "0x7f.1", "0177.0.0.1", "0", "[::1]", "[::ffff:127.0.0.1]", "192.168.0.1", "10.0.0.1"] { for port in [p, 80] {
                 for ask in [format!("CONNECT {h}:{port} HTTP/1.1\r\n\r\n"), format!("GET http://{h}:{port}/ HTTP/1.1\r\n\r\n")] { let r = said(Up { at: up.clone(), but: vec![] }, &ask); assert!(r.0.starts_with("HTTP/1.1 403 ") && !r.1, "{ask} {r:?}"); }
             } }
+        }
+        // By way of a proxy nobody can look up where these are.
+        for h in ["intranet", "printer.local", "Metadata.Google.internal.", "0300.0250.1.1", "0x08080808", "134744072", "8.8.2056", "1.1.1.1.1"] {
+            let r = said(Up { at: Some((Kind::Http, format!("127.0.0.1:{p}"), None)), but: vec![] }, &format!("CONNECT {h}:443 HTTP/1.1\r\n\r\n"));
+            assert!(r.0.starts_with("HTTP/1.1 403 ") && !r.1, "{h} {r:?}");
         }
         assert!(said(Up::default(), "CONNECT no-such-name.invalid:443 HTTP/1.1\r\n\r\n").0.starts_with("HTTP/1.1 502 "));
     }

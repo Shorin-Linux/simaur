@@ -174,7 +174,7 @@ simaur 使用其中的 `MAKEFLAGS`、`NINJAFLAGS`、`CFLAGS`、`CXXFLAGS`、`CPP
 
 ## 沙盒
 
-如果安装了 bubblewrap，simaur 就在沙盒中构建。构建过程看不到你的文件，也不能连接本机和局域网。来自 AUR 的构建依赖不会安装到系统中。
+如果安装了 bubblewrap，simaur 就在沙盒中构建。构建过程看不到你的文件，也不能连接本机和局域网。使用代理时，域名由代理解析，simaur 只能拒绝名称或 IP 地址明确属于本机或局域网的连接。来自 AUR 的构建依赖不会安装到系统中。
 
 如果没有安装 bubblewrap，或者系统不允许普通用户使用命名空间（例如在 chroot 中），simaur 就在沙盒外构建，并显示一条提示。如果你要求必须使用沙盒，请使用 `--sandbox`，沙盒不可用时 simaur 就停止。它与 `--from` 一起使用时，如果保存的安装计划不使用沙盒，simaur 也会停止。
 
