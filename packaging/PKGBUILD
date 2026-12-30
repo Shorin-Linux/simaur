@@ -1,0 +1,53 @@
+# Maintainer: shorin
+pkgname=simaur
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Installs packages from the AUR and the repositories, for scripts and by hand'
+arch=('x86_64')
+license=('MIT')
+# What building takes besides, base-devel, is brought along when it's needed.
+depends=('glibc' 'libgcc' 'pacman' 'git' 'curl' 'libarchive' 'coreutils' 'bash')
+optdepends=('bubblewrap: builds packages in a sandbox' 'sudo: installs packages as an ordinary user')
+# The smallest build also needs a nightly Rust with its source: rustup component add rust-src
+makedepends=('cargo' 'lld')
+# The last commit of the checkout this file is in.
+source=("$pkgname::git+file://$(dirname "$(dirname "$(realpath "${BASH_SOURCE[0]}")")")")
+sha256sums=('SKIP')
+options=('!debug')
+
+pkgver() {
+  cd "$pkgname"
+  printf '%s.r%s.g%s' "$(sed -n '0,/^version = /s/^version = "\(.*\)"/\1/p' Cargo.toml)" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$pkgname"
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+  cd "$pkgname"
+  export CARGO_TARGET_DIR=target
+  local target="$CARCH-unknown-linux-gnu" std="$(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.lock"
+  export RUSTFLAGS="-Clink-arg=-fuse-ld=lld -Clink-arg=-Wl,-z,relro,-z,now,-z,pack-relative-relocs,--icf=all"
+  if [[ $(rustc --version) == *nightly* && -f $std ]]; then
+    RUSTFLAGS+=" -Zunstable-options -Cpanic=immediate-abort -Cforce-unwind-tables=no" CARGO_PROFILE_RELEASE_PANIC=immediate-abort \
+      cargo build --locked --release --target "$target" -Z panic-immediate-abort -Z build-std=std,panic_abort -Z build-std-features=optimize_for_size
+  else
+    cargo build --frozen --release --target "$target"
+  fi
+}
+
+check() {
+  cd "$pkgname"
+  export CARGO_TARGET_DIR=target
+  # Built without what only makes the program small, which takes half the time.
+  CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 "target/$CARCH-unknown-linux-gnu/release/simaur" -t "$pkgdir/usr/bin"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 docs/*.md -t "$pkgdir/usr/share/doc/$pkgname"
+}

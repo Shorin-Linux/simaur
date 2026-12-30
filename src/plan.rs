@@ -96,9 +96,10 @@ pub fn make(names: &[String], renew: &[String], o: &Options, stop: &AtomicBool) 
     for n in names { if !own.contains(n) { own.push(n.clone()); } }
     let mut p = Plan { names: own.clone(), sandbox: o.sandbox, ..Default::default() };
     let (mut far, mut asked, mut targets, mut missing): (Vec<Found>, Vec<String>, Vec<String>, Vec<String>) = (vec![], vec![], vec![], own.iter().filter(|n| !is_name(n)).map(|n| clean(n)).collect());
-    let there = pacman::there(&own)?;
+    let some = pacman::serve(&own.iter().filter(|n| is_name(n)).cloned().collect::<Vec<_>>())?.0;
+    let there = pacman::there(&some)?;
     let mut rest: Vec<String> = own.iter().filter(|n| is_name(n) && !there.contains(n)).cloned().collect();
-    let groups = pacman::groups(&rest);
+    let groups = pacman::groups(&rest.iter().filter(|n| some.contains(n)).cloned().collect::<Vec<_>>());
     rest.retain(|n| !groups.iter().any(|g| g.0 == *n));
     let have = |n: &str| l.iter().find(|l| l.name == n);
     let as_it_is = |l: &Local| Item { repo: "local".into(), name: l.name.clone(), version: l.version.clone() };
@@ -114,8 +115,9 @@ pub fn make(names: &[String], renew: &[String], o: &Options, stop: &AtomicBool) 
         }
     }
     for ((l, f), new) in old.iter().zip(fresh::moved(&old, &ask)?) { if new { far.push(f.clone()) } else { p.current.push(as_it_is(l)) } }
-    // Something in a repository may stand for it, as with pacman.
-    let (others, none) = pacman::serve(&asked)?;
+    // Something in a repository may stand for it, as with pacman, if nothing that's there does.
+    asked.retain(|n| { let l = l.iter().find(|l| l.serves(n)); p.current.extend(l.map(as_it_is)); l.is_none() });
+    let (others, none): (Vec<_>, Vec<_>) = asked.into_iter().partition(|n| some.contains(n));
     missing.extend(none);
     if !missing.is_empty() { return Err(Fail::Missing(missing)); }
     targets.extend(others.iter().cloned());
@@ -149,7 +151,8 @@ pub fn make(names: &[String], renew: &[String], o: &Options, stop: &AtomicBool) 
 
     let with = |more: &[String]| pacman::plan(&targets.iter().chain(more).cloned().collect::<Vec<_>>());
     let run: Vec<String> = running(&p.aur, &base).into_iter().filter(|d| served.contains(d)).collect();
-    let (run, all) = (if run.is_empty() { first } else { with(&run)? }, with(&served)?);
+    let run = if run.is_empty() { first } else { with(&run)? };
+    let all = if served.iter().all(|d| run.iter().any(|f| f.local.serves(d))) { run.clone() } else { with(&served)? };
     p.repository = all.iter().map(|f| Package { item: f.item.clone(), size: f.size, why: if is_own(f) { For::Asked } else if run.iter().any(|r| r.item.name == f.item.name) { For::Needed } else { For::Build } }).collect();
     let half: Vec<String> = all.iter().filter(|f| have(&f.item.name).is_some_and(|l| l.version != f.item.version)).map(|f| f.item.name.clone()).collect();
     if !half.is_empty() { return Err(Fail::Outdated(half)); }

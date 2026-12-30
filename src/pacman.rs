@@ -75,26 +75,21 @@ fn planned(s: &str) -> Option<Vec<Far>> {
         Some(Far { size: size.parse().unwrap_or(0), local: Local { name: name.into(), version: version.into(), conflicts: words(conflicts), provides: words(provides), depends: words(depends) }, item })
     }).collect()
 }
-/// Which of these needs a repository serves, and which none does.
+/// Which of these needs a repository serves, and which none does. The name of a package is one, and a group's.
 pub fn serve(needs: &[String]) -> Result<(Vec<String>, Vec<String>), Fail> {
-    let (mut v, mut rest) = (needs.to_vec(), vec![]);
-    while !v.is_empty() {
-        let Err(e) = said(&["-Sddp", "--print-format", "%n"], &v) else { break };
-        // It names all of those at once.
-        let gone: Vec<&str> = e.lines().filter_map(|l| l.split_once("target not found: ")).map(|x| x.1.trim()).collect();
-        let before = v.len();
-        v.retain(|d| if gone.contains(&d.as_str()) { rest.push(d.clone()); false } else { true });
-        if v.len() == before || e.contains("database file for") { return Err(failed(&e)); }
-    }
-    Ok((v, rest))
+    if needs.is_empty() { return Ok((vec![], vec![])); }
+    let Err(e) = said(&["-Sddp", "--print-format", "%n"], needs) else { return Ok((needs.to_vec(), vec![])) };
+    // It names all of those at once. But if there's a list it doesn't have yet, nobody can tell.
+    let gone: Vec<&str> = e.lines().filter_map(|l| l.split_once("target not found: ")).map(|x| x.1.trim()).collect();
+    if gone.is_empty() || matches!(failed(&e), Fail::Outdated(_)) { return Err(failed(&e)); }
+    Ok(needs.iter().cloned().partition(|d| !gone.contains(&d.as_str())))
 }
 /// Which of these a repository has, by just this name.
 pub fn there(names: &[String]) -> Result<Vec<String>, Fail> {
     let names: Vec<&String> = names.iter().filter(|n| is_name(n)).collect();
     if names.is_empty() { return Ok(vec![]); }
+    // It's also an error if some aren't there.
     let o = command(PACMAN).args(["-Si", "--"]).args(names).output()?;
-    // It's also an error if some aren't there. But if there's a list it doesn't have yet, nobody can tell.
-    if let f @ Fail::Outdated(_) = failed(&String::from_utf8_lossy(&o.stderr)) { return Err(f); }
     Ok(String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split_once(" : ")).filter(|(k, _)| k.trim() == "Name").map(|(_, n)| n.to_owned()).collect())
 }
 /// What belongs to these groups, each with its group.
