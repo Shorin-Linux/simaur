@@ -329,6 +329,14 @@ impl Plan {
     pub fn id(&self) -> Result<String, Fail> { let list = self.list().write(); sum(std::iter::once(list.as_bytes()).chain(self.aur.iter().flat_map(|p| p.recipe.files.iter().map(|f| f.bytes.as_slice())))) }
     /// All of it but what's in the files, for other programs.
     pub fn json(&self) -> Result<Json, Fail> {
+        let mut j = self.whole()?;
+        if let Json::Map(m) = &mut j && let Some(Json::List(v)) = m.iter_mut().find(|e| e.0 == "aur").map(|e| &mut e.1) {
+            for (j, p) in v.iter_mut().zip(&self.aur) { if let (Json::Map(m), Some(h)) = (j, &p.recipe.history) { m.push(("history".into(), h.json())); m.push(("about".into(), p.recipe.about.clone().unwrap_or(Json::Null))); } }
+        }
+        Ok(j)
+    }
+    /// The same as it's saved.
+    fn whole(&self) -> Result<Json, Fail> {
         let Json::Map(mut m) = self.list() else { return Err(Fail::Changed) };
         m.splice(1..1, [("id".to_owned(), (&self.id()?).into()), ("download".into(), self.download().into())]);
         m.push(("left".into(), self.left.iter().map(|(n, why)| [("name", n.into()), ("error", why.json())].into()).collect::<Vec<_>>().into()));
@@ -340,7 +348,7 @@ impl Plan {
         fs::create_dir_all(d).map_err(|e| at(d, e))?;
         if fs::read_dir(d)?.next().is_some() { return Err(std::io::Error::from_raw_os_error(libc::ENOTEMPTY).into()); }
         for p in &self.aur { fs::create_dir(d.join(&p.recipe.base))?; p.recipe.write(&d.join(&p.recipe.base))?; }
-        Ok(fs::write(d.join(LIST), self.json()?.write() + "\n")?)
+        Ok(fs::write(d.join(LIST), self.whole()?.write() + "\n")?)
     }
     /// Reads it back, if it's still just what was saved. With `id` it also has to be that one.
     pub fn load(d: &Path, id: Option<&str>) -> Result<Plan, Fail> {

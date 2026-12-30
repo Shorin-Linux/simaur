@@ -28,6 +28,8 @@ fn local(s: &str) -> Option<Local> {
     }
     (!l.name.is_empty()).then_some(l)
 }
+/// The version of an installed one, by how its folder is called.
+pub fn installed(name: &str) -> Option<String> { std::fs::read_dir(LOCAL).into_iter().flatten().flatten().find_map(|e| Some(e.file_name().to_str()?.strip_prefix(name)?.strip_prefix('-').filter(|v| v.bytes().filter(|b| *b == b'-').count() == 1)?.to_owned())) }
 /// What pacman has noted about an installed one, under a name like `BUILDDATE`.
 pub fn noted(name: &str, version: &str, what: &str) -> Option<String> {
     let s = std::fs::read_to_string(Path::new(LOCAL).join(format!("{name}-{version}")).join("desc")).ok()?;

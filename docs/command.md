@@ -69,6 +69,8 @@ plan=$(simaur fetch --json downgrade ./review) || exit
 simaur install --yes --from ./review --id "$(jq -r .id <<< "$plan")"
 ```
 
+如果你希望审查时参考构建文件的修改历史，例如与已安装版本相比的改动，请同时使用 `--json` 和 `--history`。simaur 这时会下载完整的历史，因此需要更长的时间。
+
 JSON 的格式见 [json.md](json.md)。
 
 `simaur fetch` 保存的安装计划说明是否使用沙盒。如果计划使用沙盒，但是安装时沙盒不可用，simaur 就停止。
@@ -135,6 +137,7 @@ simaur install --yes --user shorin downgrade
 | `--from 目录` | `install` | 安装 `simaur fetch` 保存的内容 |
 | `--id 校验值` | `install` | 与 `--from` 一起使用，保存的内容有改动时停止 |
 | `--json` | `plan`、`fetch`、`updates` | 以 JSON 格式输出 |
+| `--history` | `plan`、`fetch` | 与 `--json` 一起使用，输出中包含构建文件的修改历史和 AUR 中的信息 |
 
 ## 退出代码
 

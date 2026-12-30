@@ -76,7 +76,7 @@ impl Run {
         let log = if a.quiet { Some(log(&cache)?) } else { None };
         let user = if root { Some(User::new(a.user.as_deref()).map_err(|e| { wrong(&e); Over(1) })?) } else { None };
         let mut o = Options::new(user.as_ref().and_then(|u| Some(u.room.as_ref()?.path().to_owned())).unwrap_or(cache));
-        (o.asdeps, o.partial) = (a.asdeps, a.partial);
+        (o.asdeps, o.partial, o.history) = (a.asdeps, a.partial, a.history);
         Ok(Run { a, o, user, me, log })
     }
     fn go(&mut self) -> Result<(), Over> {

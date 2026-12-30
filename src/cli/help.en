@@ -19,6 +19,7 @@ Options:
       --user USER                as root: the user to build as, a temporary one by default
       --id ID                    with --from: stop if what was saved has changed
       --json                     print JSON, for plan, fetch and updates
+      --history                  with --json, include the history of the build files
   -h, --help                     show this help
   -V, --version                  show the version
 

@@ -59,6 +59,7 @@ root.end();
 - `Action`：一次 pacman 安装，包含软件包和安装原因、允许安装的全部内容、允许移除的软件包。必须同时安装的软件包在同一个 `Action` 中，例如互相依赖或者以精确版本互相绑定的软件包。自带 root 程序的调用者可以自己执行它，不使用 `Root`。
 - `Options::partial`：无法安装的软件包和需要它的软件包放入 `Plan::left`，其余的照常制定计划。更新时始终如此。
 - `Plan::without`：去掉计划中的某些软件包、需要它们的软件包和不再需要的依赖，例如你审查之后拒绝的软件包。它不连接网络，其余的构建文件保持不变。
+- `Options::history`：构建文件附带修改历史、与已安装版本相比的改动和 AUR 中的信息，供审查使用。默认只下载最新的提交。
 - `updates`：已安装的 AUR 软件包中有新版本的部分，包括 `-git` 软件包。
 - `Fail`：出错的原因，例如 `Missing`、`Conflict`、`Outdated`、`Offline`、`Build`。
 
@@ -93,6 +94,7 @@ simaur update                     更新 AUR 软件包
 | `-q, --quiet` | pacman 和 makepkg 的输出写入日志 |
 | `--json` | 以 JSON 输出（`plan`、`fetch`、`updates`） |
 | `--id 校验值` | 与 `--from` 一起使用，内容不同时停止 |
+| `--history` | JSON 中包含构建文件的修改历史 |
 | `--unsafe 软件包` | 允许安装被判定为不安全的软件包，可多次使用 |
 | `--sandbox` | 没有沙盒时停止 |
 | `--sudo 程序` | 取得 root 权限的程序，默认为 `sudo` |

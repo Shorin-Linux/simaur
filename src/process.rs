@@ -105,13 +105,14 @@ pub fn run(c: &mut Command, stop: &AtomicBool, time: Option<Duration>, err: bool
     let begun = Instant::now();
     attend(&mut child?, from, &mut || stop.load(Relaxed) || time.is_some_and(|t| begun.elapsed() > t), (libc::SIGTERM, LATE), out)
 }
-/// Listens to it until its end. Once it's to stop it gets that signal, and is killed if it hasn't ended so long after that. Whether it went well.
+/// Listens to it until its end. As long as it says nothing, `out` gets just that every now and then. Once it's to stop it gets that signal, and is killed if it hasn't ended so long after that. Whether it went well.
 pub fn attend(child: &mut Child, mut from: io::PipeReader, stop: &mut dyn FnMut() -> bool, (signal, late): (i32, Duration), out: &mut dyn FnMut(&[u8])) -> io::Result<bool> {
     let (mut asked, mut over, mut b): (Option<Instant>, _, _) = (None, false, vec![0u8; 16 << 10]);
     let end = loop {
         let mut f = libc::pollfd { fd: if over { -1 } else { from.as_raw_fd() }, events: libc::POLLIN, revents: 0 };
         // SAFETY: a descriptor of ours, or none.
         let n = unsafe { libc::poll(&mut f, 1, if over { 10 } else { LOOK }) };
+        if n == 0 { out(&[]); }
         if n > 0 { match from.read(&mut b) { Ok(n) if n > 0 => out(&b[..n]), Err(e) if e.kind() == io::ErrorKind::Interrupted => {} _ => over = true } }
         // Whoever else may still have the other end has nothing to say any more.
         if n <= 0 && let Some(s) = child.try_wait()? { break s; }
@@ -129,6 +130,14 @@ pub fn said(c: &mut Command, stop: &AtomicBool, time: Duration, most: usize) -> 
     let mut v = vec![];
     run(c, stop, Some(time), false, &mut |b| if v.len() <= most { v.extend_from_slice(b) }).ok().filter(|ok| *ok && v.len() <= most)?;
     Some(v)
+}
+
+/// The beginning of what it says, as much as `most`, however it ends.
+pub fn begins(c: &mut Command, stop: &AtomicBool, time: Duration, most: usize) -> Vec<u8> {
+    let (over, mut v) = (AtomicBool::new(false), vec![]);
+    run(c, &over, Some(time), false, &mut |b| { v.extend_from_slice(b); if v.len() >= most || stop.load(Relaxed) { over.store(true, Relaxed); } }).ok();
+    v.truncate(most);
+    v
 }
 
 /// A folder to work in, only for us, which goes away again.

@@ -13,6 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::check::{is_name, is_version};
+use crate::history::History;
 use crate::info::{Info, finds_version};
 use crate::json::Json;
 use crate::process::{Room, command, run, said};
@@ -40,12 +41,12 @@ const SAME: usize = 8;
 #[derive(Clone, PartialEq, Debug)]
 pub struct File { pub path: String, pub bytes: Vec<u8>, /** It's a program. */ pub runs: bool }
 #[derive(Clone, PartialEq, Debug)]
-pub struct Recipe { pub base: String, pub info: Info, /** The repository it's from, and its state there. */ pub url: String, pub commit: String, pub verdict: Verdict, pub files: Vec<File> }
+pub struct Recipe { pub base: String, pub info: Info, /** The repository it's from, and its state there. */ pub url: String, pub commit: String, pub verdict: Verdict, pub files: Vec<File>, /** What it was before, if that was asked for. */ pub history: Option<History>, /** All the AUR says about the package, if its history was asked for. */ pub about: Option<Json> }
 impl Recipe {
     pub fn new(files: Vec<File>, url: String, commit: String, verdict: Verdict) -> Option<Recipe> {
         let info = Info::read(&String::from_utf8_lossy(&files.iter().find(|f| f.path == ".SRCINFO")?.bytes))?;
         files.iter().find(|f| f.path == "PKGBUILD")?;
-        Some(Recipe { base: info.base.clone(), info, url, commit, verdict, files })
+        Some(Recipe { base: info.base.clone(), info, url, commit, verdict, files, history: None, about: None })
     }
     pub fn pkgbuild(&self) -> String { self.files.iter().find(|f| f.path == "PKGBUILD").map_or_else(String::new, |f| String::from_utf8_lossy(&f.bytes).into_owned()) }
     /// Whether it's made from the last state of a project, and which version that is only shows once it's built.
@@ -93,14 +94,14 @@ pub fn read(d: &Path) -> Option<Vec<File>> {
 
 /// Where a package's recipe is, and what's known about it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Found { pub name: String, pub base: String, pub version: String, pub provides: Vec<String>, pub votes: u64, pub verdict: Verdict, /** VAUR's, and the state that was looked at. */ pub commit: Option<String> }
+pub struct Found { pub name: String, pub base: String, pub version: String, pub provides: Vec<String>, pub votes: u64, pub verdict: Verdict, /** VAUR's, and the state that was looked at. */ pub commit: Option<String>, /** The AUR's whole answer. */ pub about: Option<Json> }
 impl Found {
     fn serves(&self, dep: &str) -> bool { fits(&self.name, &self.version, &self.provides, dep) }
     fn read(j: &Json, verdict: Verdict, commit: Option<String>) -> Option<Found> {
         let (name, version) = (j.text("Name")?, j.text("Version")?);
         let base = j.text("PackageBase").unwrap_or(name);
         let provides = j.list("Provides").iter().filter_map(|p| if let Json::Text(t) = p { Some(t.clone()) } else { None }).collect();
-        (is_name(name) && is_name(base) && is_version(version)).then(|| Found { name: name.into(), base: base.into(), version: version.into(), provides, votes: j.number("NumVotes").unwrap_or(0.0) as u64, verdict, commit })
+        (is_name(name) && is_name(base) && is_version(version)).then(|| Found { name: name.into(), base: base.into(), version: version.into(), provides, votes: j.number("NumVotes").unwrap_or(0.0) as u64, verdict, commit, about: None })
     }
 }
 /// What the AUR has of that name, and VAUR if that has found it harmless.
@@ -118,7 +119,7 @@ impl Both {
         Both { aur, vaur, verdict, failed }
     }
     /// The one to take, if it's what's needed. What VAUR has may be too old for that.
-    fn pick(&self, need: &str) -> Option<Found> { let fits = |f: &&Found| f.serves(need); self.vaur.as_ref().filter(fits).cloned().or_else(|| self.aur.as_ref().filter(fits).map(|f| Found { verdict: self.verdict.clone(), ..f.clone() })) }
+    fn pick(&self, need: &str) -> Option<Found> { let fits = |f: &&Found| f.serves(need); self.vaur.as_ref().filter(fits).map(|f| Found { about: self.aur.as_ref().and_then(|a| a.about.clone()), ..f.clone() }).or_else(|| self.aur.as_ref().filter(fits).map(|f| Found { verdict: self.verdict.clone(), ..f.clone() })) }
 }
 /// What has been found out so far: what there is by a name, who provides something, the recipes, by their bases, and whether the projects of installed ones have changed.
 #[derive(Default)]
@@ -131,7 +132,7 @@ impl<'a> Ask<'a> {
     pub fn alone<'r>(o: &'a Options, room: &'a Room, stop: &'a AtomicBool, v: impl Iterator<Item = &'r Recipe>) -> Self {
         let mut k = Known::default();
         for r in v {
-            for n in r.info.packages() { k.names.insert(n.into(), Both { aur: Some(Found { name: n.into(), base: r.base.clone(), version: r.info.version.clone(), provides: r.info.of(n, "provides"), votes: 0, verdict: r.verdict.clone(), commit: None }), vaur: None, verdict: r.verdict.clone(), failed: false }); }
+            for n in r.info.packages() { k.names.insert(n.into(), Both { aur: Some(Found { name: n.into(), base: r.base.clone(), version: r.info.version.clone(), provides: r.info.of(n, "provides"), votes: 0, verdict: r.verdict.clone(), commit: None, about: None }), vaur: None, verdict: r.verdict.clone(), failed: false }); }
             k.recipes.insert(r.base.clone(), Ok(r.clone()));
         }
         Ask { o, room, stop, known: Mutex::new(k), alone: true }
@@ -170,7 +171,7 @@ impl<'a> Ask<'a> {
         let (mut theirs, mut miss): (HashMap<String, Found>, _) = (HashMap::new(), None);
         for a in &aur {
             match a.as_ref().map_err(|m| *m).and_then(read).and_then(|j| if j.get("results").is_none() || j.text("type") == Some("error") { Err(Miss::Server) } else { Ok(j) }) {
-                Ok(j) => theirs.extend(j.list("results").iter().filter_map(|r| Found::read(r, Verdict::Unknown, None)).map(|f| (f.name.clone(), f))),
+                Ok(j) => theirs.extend(j.list("results").iter().filter_map(|r| Found::read(r, Verdict::Unknown, None).map(|f| Found { about: self.o.history.then(|| r.clone()), ..f })).map(|f| (f.name.clone(), f))),
                 Err(m) => miss = Some(m),
             }
         }
@@ -221,7 +222,7 @@ impl<'a> Ask<'a> {
         let url = format!("{}/{}.git", if f.commit.is_some() { VAUR } else { AUR }, f.base);
         let mut c = git(&d.join("r.git"), &["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=256", "-c", if f.commit.is_some() { "http.lowSpeedTime=5" } else { "http.lowSpeedTime=30" }, "-c", "http.userAgent=simaur", "-c", "credential.helper=", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance"]);
         // VAUR can't do that, and the state that was looked at may not be the last one.
-        if f.commit.is_none() { c.arg("--depth=1"); }
+        if f.commit.is_none() && !self.o.history { c.arg("--depth=1"); }
         let mut out = vec![];
         if !run(c.args(["--", &url, "HEAD:refs/heads/simaur"]), stop, Some(LONG), true, &mut |b| if out.len() < LARGE { out.extend_from_slice(b) })? {
             let out = String::from_utf8_lossy(&out);
@@ -231,7 +232,8 @@ impl<'a> Ask<'a> {
         let bad = || Fail::Recipe(f.base.clone());
         let commit = said(&mut git(&d.join("r.git"), &["rev-parse", "--verify", "-q", "--end-of-options", at]), stop, HERE, 100).map(|b| String::from_utf8_lossy(&b).trim().to_owned()).filter(|c| is_commit(c)).ok_or_else(bad)?;
         let files = files(&d.join("r.git"), &commit, stop).ok_or_else(bad)?;
-        Recipe::new(files, url, commit, f.verdict.clone()).filter(|r| r.base == f.base && r.info.packages().any(|n| n == f.name)).ok_or_else(bad)
+        let r = Recipe::new(files, url, commit, f.verdict.clone()).filter(|r| r.base == f.base && r.info.packages().any(|n| n == f.name)).ok_or_else(bad)?;
+        Ok(if self.o.history { Recipe { history: Some(History::read(&d.join("r.git"), &r.commit, &r.info, stop)), about: f.about.clone(), ..r } } else { r })
     }
 }
 /// The names of those that provide something, the one with the most votes first.

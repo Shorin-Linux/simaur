@@ -6,6 +6,7 @@ mod build;
 mod check;
 mod door;
 mod fresh;
+mod history;
 mod info;
 mod jail;
 mod json;
@@ -26,6 +27,7 @@ use vaur::Patience;
 pub use build::{Built, Odd, Why};
 pub use check::Item;
 pub use fresh::{Update, Updates, updates};
+pub use history::{Change, History, Since};
 pub use info::Info;
 pub use json::Json;
 pub use pacman::{Local, clean, locals};
@@ -44,11 +46,12 @@ pub struct Options {
     /** Builds are shut in. */ pub sandbox: bool,
     /** What was asked for is installed for others, as if it were a dependency. What's there already stays what it was. */ pub asdeps: bool,
     /** What can't be installed is left out, and the rest is planned without it. */ pub partial: bool,
+    /** Recipes come with what they were before, and with all the AUR says about them. That's for whoever looks through them, and takes longer. */ pub history: bool,
     pub(crate) patience: Patience,
 }
 impl Options {
     /// Shut in if that's possible here.
-    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, vaur: true, sandbox, asdeps: false, partial: false, patience: Patience::default() } }
+    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, vaur: true, sandbox, asdeps: false, partial: false, history: false, patience: Patience::default() } }
 }
 
 /// Why something can't be done, or wasn't.
