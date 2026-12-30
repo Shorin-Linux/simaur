@@ -9,21 +9,21 @@ pub enum What { Install, Plan, Fetch, Updates, Update, AsRoot, Help, Version }
 use What::*;
 
 #[derive(PartialEq, Debug)]
-pub struct Args { pub what: What, pub names: Vec<String>, /** Where `fetch` puts it, or `--from` has it. */ pub dir: Option<PathBuf>, pub id: Option<String>, pub unsafe_too: Vec<String>, pub yes: bool, pub quiet: bool, pub json: bool, pub sandbox: bool, pub asdeps: bool, pub partial: bool, pub history: bool, pub sudo: Vec<String>, pub user: Option<String> }
+pub struct Args { pub what: What, pub names: Vec<String>, /** Where `fetch` puts it, or `--from` has it. */ pub dir: Option<PathBuf>, pub id: Option<String>, pub unsafe_too: Vec<String>, pub yes: bool, pub quiet: bool, pub json: bool, pub sandbox: bool, pub asdeps: bool, pub partial: bool, pub history: bool, pub prefer: Vec<String>, pub sudo: Vec<String>, pub user: Option<String> }
 
 /// What each command takes. What it's called with otherwise is an error.
 const COMMANDS: [(&str, What, &[&str]); 6] = [
-    ("install", Install, &["--from", "--id", "--asdeps", "--keep-going", "--unsafe", "--yes", "--quiet", "--sandbox", "--sudo", "--user"]), ("plan", Plan, &["--json", "--history", "--asdeps", "--keep-going", "--sandbox", "--user"]), ("fetch", Fetch, &["--json", "--history", "--asdeps", "--keep-going", "--sandbox", "--user"]),
-    ("updates", Updates, &["--json", "--user"]), ("update", Update, &["--unsafe", "--yes", "--quiet", "--sandbox", "--sudo", "--user"]), ("as-root", AsRoot, &[]),
+    ("install", Install, &["--from", "--id", "--asdeps", "--keep-going", "--prefer", "--unsafe", "--yes", "--quiet", "--sandbox", "--sudo", "--user"]), ("plan", Plan, &["--json", "--history", "--asdeps", "--keep-going", "--prefer", "--sandbox", "--user"]), ("fetch", Fetch, &["--json", "--history", "--asdeps", "--keep-going", "--prefer", "--sandbox", "--user"]),
+    ("updates", Updates, &["--json", "--user"]), ("update", Update, &["--prefer", "--unsafe", "--yes", "--quiet", "--sandbox", "--sudo", "--user"]), ("as-root", AsRoot, &[]),
 ];
 /// What only counts while it's planned, which `--from` finds done.
-const PLANS: [&str; 2] = ["--asdeps", "--keep-going"];
+const PLANS: [&str; 3] = ["--asdeps", "--keep-going", "--prefer"];
 const SHORT: [(char, &str); 5] = [('y', "--yes"), ('k', "--keep-going"), ('q', "--quiet"), ('h', "--help"), ('V', "--version")];
-const VALUED: [&str; 5] = ["--from", "--id", "--unsafe", "--sudo", "--user"];
+const VALUED: [&str; 6] = ["--prefer", "--from", "--id", "--unsafe", "--sudo", "--user"];
 
 /// Or what's wrong with it.
 pub fn read(v: impl Iterator<Item = String>) -> Result<Args, String> {
-    let (mut a, mut words, mut given) = (Args { what: Help, names: vec![], dir: None, id: None, unsafe_too: vec![], yes: false, quiet: false, json: false, sandbox: false, asdeps: false, partial: false, history: false, sudo: vec!["sudo".into()], user: None }, vec![], vec![]);
+    let (mut a, mut words, mut given) = (Args { what: Help, names: vec![], dir: None, id: None, unsafe_too: vec![], yes: false, quiet: false, json: false, sandbox: false, asdeps: false, partial: false, history: false, prefer: vec![], sudo: vec!["sudo".into()], user: None }, vec![], vec![]);
     let (mut v, mut over) = (v, false);
     while let Some(w) = v.next() {
         if over || w == "-" || !w.starts_with('-') { words.push(w); continue; }
@@ -34,7 +34,7 @@ pub fn read(v: impl Iterator<Item = String>) -> Result<Args, String> {
         for (k, value) in options {
             let value = if VALUED.contains(&&*k) { value.or_else(|| v.next()).filter(|v| !v.is_empty()).ok_or_else(|| tr!("选项 {k} 缺少参数。", "option {k} needs a value."))? } else if value.is_some() { return Err(tr!("选项 {k} 不接受参数。", "option {k} takes no value.")) } else { String::new() };
             match &*k {
-                "--from" => a.dir = Some(value.into()), "--id" => a.id = Some(value), "--unsafe" => a.unsafe_too.push(value), "--sudo" => a.sudo = value.split_whitespace().map(str::to_owned).collect(), "--user" => a.user = Some(value),
+                "--from" => a.dir = Some(value.into()), "--id" => a.id = Some(value), "--unsafe" => a.unsafe_too.push(value), "--prefer" => a.prefer.push(value), "--sudo" => a.sudo = value.split_whitespace().map(str::to_owned).collect(), "--user" => a.user = Some(value),
                 "--yes" => a.yes = true, "--quiet" => a.quiet = true, "--json" => a.json = true, "--sandbox" => a.sandbox = true, "--asdeps" => a.asdeps = true, "--keep-going" => a.partial = true, "--history" => a.history = true,
                 "--help" => return Ok(Args { what: Help, ..a }), "--version" => return Ok(Args { what: Version, ..a }),
                 _ => return Err(tr!("未知选项 {k}。", "unknown option {k}.")),

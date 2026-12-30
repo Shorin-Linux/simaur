@@ -15,6 +15,7 @@ use crate::process::{Room, at, command};
 use crate::recipe::{self, Ask, Found, Recipe, is_behind, is_commit};
 use crate::root::{Action, Reason};
 use crate::vaur::Verdict;
+use crate::versions::wish;
 use crate::{Fail, Options, fresh};
 
 /// As many recipes may belong to one plan.
@@ -43,6 +44,12 @@ impl Part { pub(crate) fn names(&self) -> Vec<&str> { self.packages.iter().map(|
 #[derive(Clone, PartialEq, Debug)]
 pub struct Gone { pub name: String, pub version: String, pub by: String }
 
+/// Something that's needed and that several provide. The first of them was taken, and [`Options::prefer`] takes another one.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Choice { pub need: String, /** Nothing if it was asked for. */ pub by: String, pub from: Vec<Offer> }
+#[derive(Clone, PartialEq, Debug)]
+pub struct Offer { /** `aur` for the AUR. */ pub repo: String, pub name: String, pub version: String, /** None in a repository. */ pub votes: u64 }
+
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Plan {
     /** All that was asked for. */ pub names: Vec<String>,
@@ -51,6 +58,7 @@ pub struct Plan {
     /** It's built in a sandbox. Then nothing from the AUR that's only for building is installed. */ pub sandbox: bool,
     /** Those that were asked for as well and can't be installed, each with the reason. They're in none of the lists above. */ pub left: Vec<(String, Fail)>,
     /** Those of the installed ones of which nobody could say whether there's a newer one. */ pub unchecked: Vec<String>,
+    /** Where something else could have been taken. */ pub choices: Vec<Choice>,
     /** What was asked for is only there for others if it's new, and stays what it was if it isn't. Otherwise it's marked as the user's own. */ pub asdeps: bool,
 }
 
@@ -184,11 +192,10 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     if let Some(why) = miss && !none.is_empty() { return Err(No { why, of: none }); }
     missing.extend(none);
     if !missing.is_empty() { return Err(No { why: Fail::Missing(missing.iter().map(|n| clean(n)).collect()), of: missing }); }
-    targets.extend(others.iter().cloned());
     let asked: Vec<String> = far.iter().map(|f| f.name.clone()).collect();
     let is_own = |f: &pacman::Far| targets.contains(&f.item.name) || others.iter().any(|d| f.local.serves(d));
 
-    let first = pacman::plan(&targets)?;
+    let first = with(&targets, &others, &[])?;
     let base: Vec<Local> = l.iter().cloned().chain(first.iter().map(|f| f.local.clone())).collect();
     fetch(&mut p.aur, &far, ask).map_err(|(why, n)| No { why, of: vec![n] })?;
     let mut served: Vec<String> = vec![];
@@ -206,7 +213,10 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
         served.extend(some);
         if rest.is_empty() { break; }
         let mut new = vec![];
-        for (d, f) in rest.iter().zip(ask.find(&rest)?) { new.push(f.ok_or_else(|| lacking(&p.aur, d))?); }
+        for (d, v) in rest.iter().zip(ask.find(&rest)?) {
+            if v.len() > 1 { p.choices.push(Choice { need: d.clone(), by: by(d), from: v.iter().map(|f| Offer { repo: "aur".into(), name: f.name.clone(), version: f.version.clone(), votes: f.votes }).collect() }); }
+            new.push(v.into_iter().next().ok_or_else(|| lacking(&p.aur, d))?);
+        }
         match fetch(&mut p.aur, &new, ask) {
             Ok(true) => {}
             // What its .SRCINFO says isn't what the server says.
@@ -220,10 +230,29 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     p.aur = v;
     mark(&mut p.aur, &asked, &base);
 
-    let with = |more: &[String]| pacman::plan(&targets.iter().chain(more).cloned().collect::<Vec<_>>());
-    let run: Vec<String> = running(&p.aur, &base).into_iter().filter(|d| served.contains(d)).collect();
-    let run = if run.is_empty() { first } else { with(&run)? };
-    let all = if served.iter().all(|d| run.iter().any(|f| f.local.serves(d))) { run.clone() } else { with(&served)? };
+    let runs: Vec<String> = running(&p.aur, &base).into_iter().filter(|d| served.contains(d)).collect();
+    let and = |v: &[String]| others.iter().chain(v).cloned().collect::<Vec<_>>();
+    let none = targets.is_empty() && others.is_empty() && served.is_empty();
+    let mut picks: Vec<(String, String)> = vec![];
+    let mut offers = vec![];
+    let (run, all) = loop {
+        // Each of them takes pacman a while.
+        let (run, all, new) = std::thread::scope(|s| {
+            let all = (!served.iter().all(|d| runs.contains(d))).then(|| s.spawn(|| with(&targets, &and(&served), &picks)));
+            let new = (offers.is_empty() && !none).then(|| s.spawn(pacman::providers));
+            let run = if runs.is_empty() && picks.is_empty() { Ok(first.clone()) } else { with(&targets, &and(&runs), &picks) };
+            let all = all.map(|t| t.join().unwrap_or(Err(Fail::Stopped)));
+            (run, all, new.and_then(|t| t.join().ok()))
+        });
+        let run = run?;
+        let all = all.unwrap_or_else(|| Ok(run.clone()))?;
+        offers.extend(new.unwrap_or_default());
+        let who = |d: &str| p.aur.iter().find(|p| p.recipe.info.needs(&p.names()).iter().any(|n| n == d)).map_or_else(String::new, |p| p.recipe.base.clone());
+        let v: Vec<Choice> = choices(&all, others.iter().chain(&served).map(|d| (d.clone(), who(d))).collect(), &l, &offers).into_iter().filter(|c| !targets.contains(&c.from[0].name)).collect();
+        let new: Vec<(String, String)> = v.iter().filter_map(|c| Some((c.need.clone(), ask.o.prefer.iter().find(|n| c.from.iter().any(|o| o.name == **n))?.clone()))).filter(|n| !picks.contains(n)).collect();
+        if new.iter().all(|n| v.iter().any(|c| c.from[0].name == n.1)) { p.choices.splice(0..0, v); break (run, all); }
+        picks.extend(new);
+    };
     p.repository = all.iter().map(|f| Package { item: f.item.clone(), size: f.size, why: if is_own(f) { For::Asked } else if run.iter().any(|r| r.item.name == f.item.name) { For::Needed } else { For::Build } }).collect();
     let half: Vec<String> = all.iter().filter(|f| have(&f.item.name).is_some_and(|l| l.version != f.item.version)).map(|f| f.item.name.clone()).collect();
     if !half.is_empty() { return Err(Fail::Outdated(half).into()); }
@@ -248,6 +277,35 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     p.remove = gone.into_iter().map(|(l, by)| Gone { name: l.name, version: l.version, by }).collect();
     if !p.asdeps { p.mark = p.current.iter().filter(|c| l.iter().any(|l| l.name == c.name && pacman::is_for_others(l))).cloned().collect(); }
     Ok(p)
+}
+/// What pacman would install for all these. `picks` are what's to be taken for something that's needed.
+fn with(targets: &[String], more: &[String], picks: &[(String, String)]) -> Result<Vec<pacman::Far>, Fail> {
+    if targets.is_empty() && more.is_empty() { return Ok(vec![]); }
+    let mut taken: Vec<&(String, String)> = picks.iter().filter(|p| more.contains(&p.0)).collect();
+    loop {
+        let what: Vec<String> = targets.iter().chain(more.iter().filter(|d| !taken.iter().any(|p| p.0 == **d))).chain(taken.iter().map(|p| &p.1)).cloned().collect();
+        let v = pacman::plan(&what)?;
+        let new: Vec<_> = picks.iter().filter(|p| !taken.contains(p) && v.iter().any(|f| f.local.depends.contains(&p.0))).collect();
+        if new.is_empty() { return Ok(v); }
+        taken.extend(new);
+    }
+}
+/// Where something else would do as well as what's in `v`. What's called like what's needed is no question, nor is what's there already.
+fn choices(v: &[pacman::Far], more: Vec<(String, String)>, l: &[Local], offers: &[(String, Local)]) -> Vec<Choice> {
+    let mut needs: Vec<(String, String)> = vec![];
+    for (d, by) in more.into_iter().chain(v.iter().flat_map(|f| f.local.depends.iter().map(|d| (d.clone(), f.item.name.clone())))) {
+        if !needs.iter().any(|n| n.0 == d) && !v.iter().any(|f| f.item.name == wish(&d).0) && !l.iter().any(|l| l.serves(&d)) { needs.push((d, by)); }
+    }
+    let mut out: Vec<Choice> = vec![];
+    for (need, by) in needs {
+        let mut from: Vec<Offer> = vec![];
+        for (r, l) in offers { if l.serves(&need) && !from.iter().any(|o| o.name == l.name) { from.push(Offer { repo: r.clone(), name: l.name.clone(), version: l.version.clone(), votes: 0 }); } }
+        let Some(i) = from.iter().position(|o| v.iter().any(|f| f.item.name == o.name)) else { continue };
+        let first = from.remove(i);
+        from.insert(0, first);
+        if from.len() > 1 && !out.iter().any(|c| c.from == from) { out.push(Choice { need, by, from }); }
+    }
+    out
 }
 /// Whether any of these is something new, or why it can't be had and what it's called.
 fn fetch(parts: &mut Vec<Part>, v: &[Found], ask: &Ask) -> Result<bool, (Fail, String)> {
@@ -278,7 +336,8 @@ impl Plan {
         let names: Vec<String> = self.names.iter().filter(|n| !go.contains(n)).cloned().collect();
         let (room, o) = (Room::new(&o.cache)?, Options { sandbox: self.sandbox, ..o.clone() });
         let p = planned(Wish { names: &names, renew: true, asdeps: self.asdeps, partial: false }, &Ask::alone(&o, &room, stop, self.aur.iter().map(|p| &p.recipe)))?;
-        Ok(Plan { left: self.left.clone(), unchecked: self.unchecked.clone(), ..p })
+        let choices = self.choices.iter().filter(|c| p.repository.iter().any(|q| q.item.name == c.from[0].name) || p.aur.iter().any(|a| a.packages.iter().any(|q| q.0 == c.from[0].name))).cloned().collect();
+        Ok(Plan { left: self.left.clone(), unchecked: self.unchecked.clone(), choices, ..p })
     }
     fn reason(&self, w: For) -> Reason { match w { For::Asked if self.asdeps => Reason::Other, For::Asked => Reason::Own, _ => Reason::Aside } }
     /// What has to be run as root before anything is built, if there's something: installs what's from pacman's repositories, and marks what's there already.
@@ -340,6 +399,8 @@ impl Plan {
         let Json::Map(mut m) = self.list() else { return Err(Fail::Changed) };
         m.splice(1..1, [("id".to_owned(), (&self.id()?).into()), ("download".into(), self.download().into())]);
         m.push(("left".into(), self.left.iter().map(|(n, why)| [("name", n.into()), ("error", why.json())].into()).collect::<Vec<_>>().into()));
+        let offer = |o: &Offer| [("repo", (&o.repo).into()), ("name", (&o.name).into()), ("version", (&o.version).into()), ("votes", o.votes.into())].into();
+        m.push(("choices".into(), self.choices.iter().map(|c| [("need", (&c.need).into()), ("by", (&c.by).into()), ("from", c.from.iter().map(offer).collect::<Vec<_>>().into())].into()).collect::<Vec<_>>().into()));
         m.push(("unchecked".into(), self.unchecked.iter().map(Json::from).collect::<Vec<_>>().into()));
         Ok(Json::Map(m))
     }
@@ -377,7 +438,7 @@ impl Plan {
                 let packages = p.list("packages").iter().map(|n| Some((recipe.info.packages().find(|o| n.text("name") == Some(o))?.to_owned(), For::read(n)?))).collect::<Option<_>>()?;
                 Some(Part { recipe, packages })
             }).collect::<Option<_>>()?,
-            left: vec![], unchecked: vec![],
+            left: vec![], unchecked: vec![], choices: vec![],
             remove: j.list("remove").iter().map(|g| { let i = item(g, "local")?; Some(Gone { name: i.name, version: i.version, by: g.text("by")?.into() }) }).collect::<Option<_>>()?,
         })
     }
@@ -417,6 +478,16 @@ pub mod tests {
         assert_eq!(of(&in_order(vec![part("b", "\tdepends = a>=3"), part("a", "\tmakedepends = a")]).unwrap()), "b build, a build");
     }
     #[test]
+    fn where_something_else_would_do() {
+        let far = |name: &str, depends: &[&str], provides: &[&str]| pacman::Far { item: Item { repo: "extra".into(), name: name.into(), version: "1".into() }, size: 0, file: String::new(), local: l(name, "1", &[], provides, depends) };
+        let offers: Vec<(String, Local)> = [("extra", "java11", "java=11"), ("extra", "java17", "java=17"), ("own", "java17", "java=17"), ("own", "java21", "java=21"), ("extra", "one", "only")].iter().map(|o| (o.0.to_owned(), l(o.1, "1", &[], &[o.2], &[]))).collect();
+        let of = |v: &[pacman::Far], more: &[(&str, &str)], have: &[Local]| choices(v, more.iter().map(|m| (m.0.into(), m.1.into())).collect(), have, &offers).iter().map(|c| format!("{} {}: {}", c.need, c.by, c.from.iter().map(|o| format!("{}/{}", o.repo, o.name)).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>().join(", ");
+        let v = [far("app", &["java>=17", "one", "only"], &[]), far("java17", &[], &["java=17"]), far("one", &[], &["only"])];
+        assert_eq!(of(&v, &[], &[]), "java>=17 app: extra/java17 own/java21");
+        assert_eq!(of(&v, &[("java", "mine")], &[]), "java mine: extra/java17 extra/java11 own/java21, java>=17 app: extra/java17 own/java21");
+        assert_eq!((of(&v, &[], &[l("java25", "1", &[], &["java=25"], &[])]), of(&[far("java", &[], &[]), far("app", &["java"], &[])], &[], &[])), (String::new(), String::new()));
+    }
+    #[test]
     fn because_of_whom() {
         let v = [part("app", "\tdepends = lib>=1"), part("lib", "\tmakedepends = tool"), part("tool", ""), part("other", "\tdepends = lib2"), part("alone", "")];
         let of = |to: &[&str]| lead(&v, &["app".into(), "other".into(), "tool".into(), "alone".into()], to).join(" ");
@@ -435,7 +506,7 @@ pub mod tests {
         two.recipe.verdict = Verdict::Unsafe { danger: 8, why: "it \"does\"\nthings".into() };
         two.recipe.files.push(recipe::File { path: "keys/pgp/a.asc".into(), bytes: vec![0, 255], runs: true });
         two.recipe.files.sort_by(|a, b| a.path.cmp(&b.path));
-        Plan { names: vec!["two".into(), "gtk3".into()], current: vec![item("local", "gtk3")], mark: vec![item("local", "gtk3")], left: vec![], unchecked: vec![], asdeps: false, repository: vec![Package { item: item("extra", "lib"), size: 7, why: For::Needed }, Package { item: item("core", "gcc"), size: 9, why: For::Build }], aur: vec![part("tool", ""), two], remove: vec![Gone { name: "old".into(), version: "0-1".into(), by: "two".into() }], sandbox: true }
+        Plan { names: vec!["two".into(), "gtk3".into()], current: vec![item("local", "gtk3")], mark: vec![item("local", "gtk3")], left: vec![], unchecked: vec![], choices: vec![], asdeps: false, repository: vec![Package { item: item("extra", "lib"), size: 7, why: For::Needed }, Package { item: item("core", "gcc"), size: 9, why: For::Build }], aur: vec![part("tool", ""), two], remove: vec![Gone { name: "old".into(), version: "0-1".into(), by: "two".into() }], sandbox: true }
     }
     #[test]
     fn it_comes_back_as_it_was() {

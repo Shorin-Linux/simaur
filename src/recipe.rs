@@ -123,7 +123,7 @@ impl Both {
 }
 /// What has been found out so far: what there is by a name, who provides something, the recipes, by their bases, and whether the projects of installed ones have changed.
 #[derive(Default)]
-pub struct Known { pub moved: HashMap<String, bool>, names: HashMap<String, Both>, provide: HashMap<String, Vec<String>>, recipes: HashMap<String, Result<Recipe, Fail>> }
+pub struct Known { pub moved: HashMap<String, bool>, names: HashMap<String, Both>, provide: HashMap<String, Vec<u8>>, recipes: HashMap<String, Result<Recipe, Fail>> }
 /// Who asks, and where. Nothing is asked for twice.
 pub struct Ask<'a> { pub o: &'a Options, pub room: &'a Room, pub stop: &'a AtomicBool, known: Mutex<Known>, /** Nobody is asked, and there's no more than what's known. */ alone: bool }
 impl<'a> Ask<'a> {
@@ -183,18 +183,18 @@ impl<'a> Ask<'a> {
         }
         miss
     }
-    /// The one called like what's needed, or else the one with the most votes that provides it.
-    pub fn find(&self, deps: &[String]) -> Result<Vec<Option<Found>>, Fail> {
+    /// The one called like what's needed, or else all that provide it: first those that are preferred, and then those with the most votes.
+    pub fn find(&self, deps: &[String]) -> Result<Vec<Vec<Found>>, Fail> {
         let by = self.look(&deps.iter().map(|d| (wish(d).0.to_owned(), d.clone())).collect::<Vec<_>>())?;
-        let mut out: Vec<Option<Found>> = deps.iter().map(|d| by.get(wish(d).0).cloned()).collect();
-        let rest: Vec<usize> = (0..deps.len()).filter(|n| out[*n].is_none()).collect();
+        let mut out: Vec<Vec<Found>> = deps.iter().map(|d| by.get(wish(d).0).cloned().into_iter().collect()).collect();
+        let rest: Vec<usize> = (0..deps.len()).filter(|n| out[*n].is_empty()).collect();
         let new: Vec<&str> = { let k = self.known(); rest.iter().map(|n| wish(&deps[*n]).0).filter(|n| !self.alone && !k.provide.contains_key(*n)).collect() };
         let answers = web::get(&new.iter().map(|n| format!("{AUR}/rpc/v5/search/{}?by=provides", escape(n))).collect::<Vec<_>>(), self.room, self.stop);
-        for (n, a) in new.into_iter().zip(answers) { let v = providers(&a.map_err(|m| self.missed(m, AUR))?); self.known().provide.insert(n.into(), v); }
+        for (n, a) in new.into_iter().zip(answers) { let b = a.map_err(|m| self.missed(m, AUR))?; self.known().provide.insert(n.into(), b); }
         for n in rest {
-            let names = { let k = self.known(); if self.alone { let mut v: Vec<String> = k.names.keys().cloned().collect(); v.sort(); v } else { k.provide.get(wish(&deps[n]).0).cloned().unwrap_or_default() } };
+            let names = { let k = self.known(); if self.alone { let mut v: Vec<String> = k.names.keys().cloned().collect(); v.sort(); v } else { k.provide.get(wish(&deps[n]).0).map(|b| providers(b, &self.o.prefer)).unwrap_or_default() } };
             let mut found = self.look(&names.iter().map(|p| (p.clone(), deps[n].clone())).collect::<Vec<_>>())?;
-            out[n] = names.iter().find_map(|p| found.remove(p));
+            out[n] = names.iter().filter_map(|p| found.remove(p)).collect();
         }
         Ok(out)
     }
@@ -236,11 +236,12 @@ impl<'a> Ask<'a> {
         Ok(if self.o.history { Recipe { history: Some(History::read(&d.join("r.git"), &r.commit, &r.info, stop)), about: f.about.clone(), ..r } } else { r })
     }
 }
-/// The names of those that provide something, the one with the most votes first.
-fn providers(b: &[u8]) -> Vec<String> {
+/// The names of those that provide something, the one with the most votes first but for those that are preferred.
+fn providers(b: &[u8], prefer: &[String]) -> Vec<String> {
     let Some(j) = Json::read(&String::from_utf8_lossy(b)) else { return vec![] };
     let mut v: Vec<(f64, &str)> = j.list("results").iter().filter_map(|r| Some((r.number("NumVotes").unwrap_or(0.0), r.text("Name").filter(|n| is_name(n))?))).collect();
-    v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let last = |n: &str| !prefer.iter().any(|p| p == n);
+    v.sort_by(|a, b| last(a.1).cmp(&last(b.1)).then(b.0.total_cmp(&a.0)));
     v.into_iter().map(|v| v.1.to_owned()).take(SAME).collect()
 }
 
@@ -294,8 +295,9 @@ pub mod tests {
         let f = Found::read(&j(r#"{"Name":"a","PackageBase":"b","Version":"1-1","Provides":["lib.so=1"],"NumVotes":3}"#), Verdict::New, None).unwrap();
         assert_eq!((f.base.as_str(), f.votes, f.serves("lib.so=1"), f.serves("a>1")), ("b", 3, true, false));
         for no in [r#"{"Name":"-x","Version":"1-1"}"#, r#"{"Name":"x","PackageBase":"../x","Version":"1-1"}"#, r#"{"Name":"x","Version":"1 1"}"#, "[]"] { assert_eq!(Found::read(&j(no), Verdict::New, None), None, "{no}"); }
-        assert_eq!(providers(br#"{"results":[{"Name":"a","NumVotes":2},{"Name":"b","NumVotes":30},{"Name":"-bad","NumVotes":99}]}"#), ["b", "a"]);
-        assert!(providers(b"<html>").is_empty() && is_commit(&"a1".repeat(20)) && !is_commit("HEAD") && !is_commit(&"A1".repeat(20)));
+        let v = br#"{"results":[{"Name":"a","NumVotes":2},{"Name":"b","NumVotes":30},{"Name":"-bad","NumVotes":99},{"Name":"c","NumVotes":7}]}"#;
+        assert_eq!((providers(v, &[]).join(" "), providers(v, &["a".into(), "-bad".into(), "x".into()]).join(" ")), ("b c a".into(), "a b c".into()));
+        assert!(providers(b"<html>", &[]).is_empty() && is_commit(&"a1".repeat(20)) && !is_commit("HEAD") && !is_commit(&"A1".repeat(20)));
     }
     #[test]
     fn what_both_say() {

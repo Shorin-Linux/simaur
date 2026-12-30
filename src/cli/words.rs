@@ -90,6 +90,7 @@ pub fn plan(p: &Plan, colour: bool) -> String {
     let (stay, go) = (list(true), list(false));
     if !stay.is_empty() { s += &tr!("软件库（{}）：{}\n", "Repositories ({}): {}\n", stay.len(), stay.join("  ")); }
     if !go.is_empty() { s += &tr!("构建依赖，完成后移除（{}）：{}\n", "Build dependencies, removed afterwards ({}): {}\n", go.len(), go.join("  ")); }
+    for c in &p.choices { s += &tr!("依赖 {} 由 {} 提供，其他可选软件包：{}\n", "Dependency {} is provided by {}, other packages that provide it: {}\n", c.need, c.from[0].name, c.from[1..].iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(" ")); }
     for g in &p.remove { s += &tr!("移除：{}-{}（与 {} 冲突）\n", "Removed: {}-{} (in conflict with {})\n", g.name, g.version, g.by); }
     if p.download() > 0 { s += &tr!("下载大小：{}\n", "Download size: {}\n", size(p.download())); }
     if !p.current.is_empty() { s += &tr!("已安装，无需更新：{}\n", "Installed and up to date: {}\n", names(&p.current)); }

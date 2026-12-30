@@ -23,6 +23,19 @@ simaur 先显示安装计划，然后询问一次。确认之后，它依次安�
 
 名称也可以是软件包组，例如 `xorg-apps`。如果没有同名的软件包，但是软件库中有软件包提供这个名称，simaur 就安装提供它的软件包。
 
+## 选择依赖的提供者
+
+有些依赖可以由多个软件包提供，例如 `java-runtime`。simaur 按以下规则选择：
+
+- 如果软件库中有提供者，就选择 pacman 默认的那一个。
+- 如果只有 AUR 中有提供者，就选择票数最多的那一个。
+
+安装计划会列出其他可选的软件包。如果你希望使用其中的另一个，请使用 `--prefer` 指定它：
+
+```bash
+simaur install --prefer fcron 软件包
+```
+
 ## 无法安装的软件包
 
 同时安装多个软件包时，如果其中一个无法安装，结果取决于原因：
@@ -130,6 +143,7 @@ simaur install --yes --user shorin downgrade
 | `-q`, `--quiet` | `install`、`update` | 将 pacman 和 makepkg 的输出写入日志 |
 | `--asdeps` | `install`、`plan`、`fetch` | 将指定的软件包标记为依赖，已安装的软件包保留原来的标记 |
 | `-k`, `--keep-going` | `install`、`plan`、`fetch` | 跳过无法安装的软件包，继续处理其他软件包。`update` 始终如此 |
+| `--prefer 软件包` | `install`、`plan`、`fetch`、`update` | 有多个软件包提供同一个依赖时，选择这个软件包，可多次使用。没有用到时，它不起作用 |
 | `--unsafe 软件包` | `install`、`update` | 允许安装 VAUR 判定为不安全的软件包，可多次使用 |
 | `--sandbox` | `install`、`update`、`plan`、`fetch` | 沙盒不可用时停止 |
 | `--sudo 程序` | `install`、`update` | 用于取得 root 权限的程序，默认为 `sudo` |

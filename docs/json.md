@@ -39,6 +39,16 @@
   ],
   "remove": [{ "name": "caffeine", "version": "2.9-1", "by": "caffeine-ng" }],
   "left": [{ "name": "no-such-package", "error": { "kind": "missing", "names": ["no-such-package"] } }],
+  "choices": [
+    {
+      "need": "cron",
+      "by": "timeshift",
+      "from": [
+        { "repo": "extra", "name": "cronie", "version": "1.7.2-2", "votes": 0 },
+        { "repo": "extra", "name": "fcron", "version": "3.4.0-2", "votes": 0 }
+      ]
+    }
+  ],
   "unchecked": []
 }
 ```
@@ -56,6 +66,7 @@
 | `aur` | 要从 AUR 安装的软件包，按构建顺序排列，每一项是一个软件包基础 |
 | `remove` | 因为与 `by` 冲突而要移除的已安装软件包 |
 | `left` | 使用 `--keep-going` 时跳过的软件包，`error` 的格式见[错误](#错误) |
+| `choices` | 可以由多个软件包提供的依赖。`by` 是需要它的软件包，如果它是你请求安装的名称，就是空字符串。`from` 的第一项是计划选用的软件包，其余的可以用 `--prefer` 选择。AUR 中的软件包 `repo` 为 `aur`，`votes` 是票数 |
 | `unchecked` | `current` 中由于无法连接 AUR 而未检查是否有新版本的软件包 |
 
 `for` 表示软件包的用途：

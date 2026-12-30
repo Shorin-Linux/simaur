@@ -90,6 +90,13 @@ pub fn serve(needs: &[String]) -> Result<(Vec<String>, Vec<String>), Fail> {
     if gone.is_empty() { return Err(failed(&e)); }
     Ok(needs.iter().cloned().partition(|d| !gone.contains(&d.as_str())))
 }
+/// All packages in the repositories that provide something, each with its repository, in pacman's order. pacman itself would only say it for one name after the other, and takes longer for that.
+pub fn providers() -> Vec<(String, Local)> {
+    let repos = setting("--repo-list");
+    let read = |r: &String| command("/usr/bin/bsdtar").args(["-xOf", &format!("{SYNC}/{r}.db"), "*/desc"]).output().map(|o| provided(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
+    std::thread::scope(|s| repos.iter().map(|r| (r, s.spawn(|| read(r)))).collect::<Vec<_>>().into_iter().flat_map(|(r, t)| t.join().unwrap_or_default().into_iter().map(|l| (r.clone(), l))).collect())
+}
+fn provided(s: &str) -> Vec<Local> { s.split("%FILENAME%\n").filter(|p| p.contains("\n%PROVIDES%\n")).filter_map(local).filter(|l| is_name(&l.name)).collect() }
 /// Whether pacman has fetched the lists of all repositories at least once. It doesn't say so when it only plans.
 pub fn has_lists() -> bool { let v = setting("--repo-list"); v.iter().all(|r| Path::new(SYNC).join(format!("{r}.db")).exists()) }
 /// Which of these a repository has, by just this name.
@@ -150,6 +157,12 @@ pub mod tests {
         let s = "%NAME%\nwechat-appimage\n\n%VERSION%\n4.1.13-8\n\n%DEPENDS%\nfuse2\n\n%CONFLICTS%\nwechat\nwechat-bin\n\n%PROVIDES%\nwechat\n\n";
         assert_eq!(local(s).unwrap(), l("wechat-appimage", "4.1.13-8", &["wechat", "wechat-bin"], &["wechat"], &["fuse2"]));
         assert_eq!(local(""), None);
+    }
+    #[test]
+    fn who_provides_something() {
+        let one = |n: &str, more: &str| format!("%FILENAME%\n{n}.zst\n\n%NAME%\n{n}\n\n%VERSION%\n1-1\n\n{more}");
+        let s = one("a", "%PROVIDES%\ncron\nx=2\n\n") + &one("b", "%DESC%\nx\n\n") + &one("-c", "%PROVIDES%\ncron\n") + &one("d", "%PROVIDES%\ncron=3\n");
+        assert_eq!(provided(&s), [l("a", "1-1", &[], &["cron", "x=2"], &[]), l("d", "1-1", &[], &["cron=3"], &[])]);
     }
     #[test]
     fn plans() {

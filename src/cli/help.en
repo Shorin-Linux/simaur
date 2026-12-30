@@ -13,6 +13,7 @@ Options:
   -q, --quiet                    write the output of pacman and makepkg to a log
       --asdeps                   mark the named packages as dependencies
   -k, --keep-going               leave out what can't be installed, and go on with the rest
+      --prefer PACKAGE           take this one where several provide a dependency, may be repeated
       --unsafe PACKAGE           allow a package that VAUR rated unsafe, may be repeated
       --sandbox                  stop if there's no sandbox
       --sudo PROGRAM             the program to become root with, sudo by default
