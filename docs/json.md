@@ -69,10 +69,12 @@
 | `mark` | `current` 中目前标记为依赖、将要标记为单独指定安装的软件包。如果 `asdeps` 为 `true`，它是 `current` 中目前只用于另一个构建、将要保留的软件包 |
 | `repository` | 要从软件库安装的软件包，`size` 是需要下载的字节数 |
 | `aur` | 要从 AUR 安装的软件包，按构建顺序排列，每一项是一个软件包基础 |
-| `remove` | 因为与 `by` 冲突而要移除的已安装软件包。如果 `automatic` 为 `false`，请先让用户确认，然后在安装时使用 `--replace`。如果它为 `true`，`by` 在软件库中声明替代这个软件包，或者两者来自同一份构建文件 |
+| `remove` | 因为与 `by` 冲突而要移除的已安装软件包。如果 `automatic` 为 `false`，请先让用户确认，然后在安装时使用 `--replace`。如果它为 `true`，`by` 会保留在系统中，而且它在软件库中声明替代这个软件包，或者两者来自同一份构建文件，这份构建文件不再生成被移除的软件包 |
 | `left` | 使用 `--keep-going` 时跳过的软件包，`error` 的格式见[错误](#错误) |
 | `choices` | 可以由多个软件包提供的依赖。`by` 是需要它的软件包，如果它是你请求安装的名称，就是空字符串。`from` 的第一项是计划选用的软件包，其余的可以用 `--prefer` 选择。AUR 中的软件包 `repo` 为 `aur`，`votes` 是票数 |
 | `unchecked` | `current` 中由于无法连接 AUR 而未检查是否有新版本的软件包 |
+
+`left`、`choices` 和 `unchecked` 只用于显示。它们不影响 `id`，`install --from` 也不读取它们，安装结果中的 `left` 不包含 `fetch` 跳过的软件包。如果你需要显示它们，请保留 `fetch` 的输出。
 
 `for` 表示软件包的用途：
 
@@ -147,7 +149,7 @@
   "installed": [
     { "name": "yyjson", "version": "0.13.0-1", "for": "needed" },
     { "name": "fastfetch", "version": "2.73.1-1", "for": "asked" },
-    { "name": "downgrade", "version": "12.0.4-1", "for": "asked" }
+    { "name": "downgrade", "version": "12.0.4-1", "for": "asked", "verdict": "safe" }
   ],
   "current": [],
   "marked": [],
@@ -161,7 +163,7 @@
 
 | 字段 | 含义 |
 |---|---|
-| `installed` | 已安装或更新的软件包。`for` 与安装计划中的含义相同，不包含只用于构建的软件包 |
+| `installed` | 已安装或更新的软件包，不包含只用于构建的软件包。`for` 和 `verdict` 与安装计划中的含义相同，来自软件库的软件包没有 `verdict` |
 | `current` | 已安装并且无需更新的软件包 |
 | `marked` | 已标记为单独指定安装的软件包。使用 `--asdeps` 时，它是已保留为依赖的软件包 |
 | `removed` | 因为冲突而移除的软件包，不包含只用于构建的软件包 |

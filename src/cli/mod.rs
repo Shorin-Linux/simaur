@@ -58,14 +58,14 @@ fn usage(s: &str) -> Over { wrong(s); Over(USAGE, Some(words::error("usage", &[s
 
 /// What has become of it.
 #[derive(Default)]
-struct Did { installed: Vec<(Item, For)>, current: Vec<String>, marked: Vec<String>, removed: Vec<Item>, left: Vec<(String, Fail)>, failed: Vec<(String, Fail)> }
+struct Did { installed: Vec<(Item, For, Option<&'static str>)>, current: Vec<String>, marked: Vec<String>, removed: Vec<Item>, left: Vec<(String, Fail)>, failed: Vec<(String, Fail)> }
 impl Did {
     fn json(&self, log: Option<&Path>, error: Option<Json>) -> Json {
         let of = |i: &Item| [("name", (&i.name).into()), ("version", (&i.version).into())];
         let names = |v: &[String]| Json::from(v.iter().map(Json::from).collect::<Vec<_>>());
         let why = |v: &[(String, Fail)]| Json::from(v.iter().map(|(n, f)| [("name", n.into()), ("error", f.json())].into()).collect::<Vec<_>>());
         [
-            ("format", 1u64.into()), ("installed", self.installed.iter().map(|(i, w)| { let [n, v] = of(i); [n, v, ("for", w.name().into())].into() }).collect::<Vec<_>>().into()), ("current", names(&self.current)), ("marked", names(&self.marked)),
+            ("format", 1u64.into()), ("installed", self.installed.iter().map(|(i, w, verdict)| { let m: Vec<(String, Json)> = of(i).into_iter().chain([("for", w.name().into())]).chain(verdict.map(|v| ("verdict", v.into()))).map(|(k, v)| (k.to_owned(), v)).collect(); Json::Map(m) }).collect::<Vec<_>>().into()), ("current", names(&self.current)), ("marked", names(&self.marked)),
             ("removed", self.removed.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()), ("left", why(&self.left)), ("failed", why(&self.failed)), ("log", log.map_or(Json::Null, |p| (&*p.to_string_lossy()).into())), ("error", error.unwrap_or(Json::Null)),
         ].into()
     }
@@ -206,7 +206,7 @@ impl Run {
     }
     fn go_on(&mut self, p: &Plan) -> Result<(), Over> {
         let is_done = if self.a.dir.is_some() { p.is_done() } else { p.repository.is_empty() && p.aur.is_empty() && p.mark.is_empty() };
-        if !is_done { return self.install(p); }
+        if !is_done { if self.a.dir.is_some() && !p.is_still() { return Err(Fail::Changed.into()); } return self.install(p); }
         if !p.unchecked.is_empty() { warn(&words::unchecked(p)); }
         // What was planned before may be there by now, which is as good.
         self.did.current.extend(p.current.iter().map(|i| &i.name).chain(p.repository.iter().filter(|q| q.why == For::Asked).map(|q| &q.item.name)).chain(p.aur.iter().flat_map(|a| &a.packages).filter(|n| n.1 == For::Asked).map(|n| &n.0)).cloned());
@@ -257,10 +257,9 @@ impl Run {
         let bad: Vec<String> = self.refused(p).iter().map(|a| a.packages[0].0.clone()).collect();
         if !bad.is_empty() { wrong(&tr!("以下软件包被 VAUR 判定为不安全，未安装：{}。如果仍要安装，请使用 --unsafe 指定。", "not installed, as VAUR rated these unsafe: {}. Name them with --unsafe to install them anyway.", bad.join(" "))); return Err(Over::of(&Fail::Unsafe(bad))); }
         if !self.a.yes { ask()?; }
-        // Once this runs, nobody cleans up any more. Until then what's to be marked may have gone, as somebody else had only built with it.
+        // Once this runs, nobody cleans up any more. Until then what was there may have gone, as somebody else had only built with it.
         let mut root = Root::start(&mut self.as_root()?, &STOP).map_err(|f| { let o = Over::from(f); self.say_log(); o })?;
-        let has = simaur::locals();
-        if self.a.yes && self.a.dir.is_none() && !p.mark.iter().all(|m| has.iter().any(|l| l.name == m.name)) { root.end(); return Err(Over(AGAIN, None)); }
+        if !p.is_still() { root.end(); return Err(if self.a.yes && self.a.dir.is_none() && matches!(self.a.what, What::Install) { Over(AGAIN, None) } else { Fail::Changed.into() }); }
         self.did.current.extend(p.current.iter().map(|i| i.name.clone()));
         let (mut built, mut came, mut bad) = (vec![], vec![], vec![]);
         let mut r = self.steps(p, &mut root, &mut built, &mut came, &mut bad);
@@ -278,8 +277,8 @@ impl Run {
         if !self.did.marked.is_empty() { let v = self.did.marked.join(" "); done(&if p.asdeps { tr!("已保留为依赖：{v}", "kept as dependencies: {v}") } else { tr!("已标记为单独指定安装：{v}", "marked as explicitly installed: {v}") }); }
         if !no.is_empty() { wrong(&tr!("未安装：{}", "not installed: {}", no.iter().map(|n| n.0).collect::<Vec<_>>().join(" "))); }
         if r.is_err() { self.say_log(); }
-        let why = |n: &str| p.repository.iter().find(|q| q.item.name == n).map(|q| q.why).or_else(|| p.aur.iter().flat_map(|a| &a.packages).find(|q| q.0 == n).map(|q| q.1)).filter(|w| *w != For::Build);
-        for i in came { if let Some(w) = why(&i.name) && of(&i.name).is_some_and(|l| l.version == i.version) { self.did.installed.push((i, w)); } }
+        let why = |n: &str| p.repository.iter().find(|q| q.item.name == n).map(|q| (q.why, None)).or_else(|| p.aur.iter().find_map(|a| Some((a.packages.iter().find(|q| q.0 == n)?.1, Some(a.recipe.verdict.name()))))).filter(|w| w.0 != For::Build);
+        for i in came { if let Some((w, verdict)) = why(&i.name) && of(&i.name).is_some_and(|l| l.version == i.version) { self.did.installed.push((i, w, verdict)); } }
         self.did.removed.extend(p.remove.iter().filter(|g| of(&g.name).is_none()).map(|g| Item { repo: "local".into(), name: g.name.clone(), version: g.version.clone() }));
         if let Err(f) = &r { self.did.failed.extend(no.iter().map(|(n, b)| ((*n).to_owned(), bad.iter().find(|x: &&(String, Fail)| Some(&x.0) == *b).map_or(f, |x| &x.1).clone()))); }
         r.map_err(|f| Over::of(&f))

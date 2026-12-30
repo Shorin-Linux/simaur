@@ -17,13 +17,17 @@ add('z-bad', p('z-bad', build='return 1')); add('z-on', p('z-on', more='depends=
 P
 I="simaur install --json --yes"; ALL="format installed current marked removed left failed log error"
 echo "--- install"
-HAS="z-one o-one" j "what's there now, and what for" 0 "' '.join(j) == '$ALL' and sorted((i['name'], i['version'], i['for']) for i in j['installed']) == [('o-dep', '1-1', 'needed'), ('o-one', '1-1', 'asked'), ('z-one', '1-1', 'asked')] and not j['left'] and not j['failed'] and j['error'] is None and j['log'] is None" $I z-one o-one
+HAS="z-one o-one" j "what's there now, and what for" 0 "' '.join(j) == '$ALL' and sorted((i['name'], i['version'], i['for'], i.get('verdict')) for i in j['installed']) == [('o-dep', '1-1', 'needed', None), ('o-one', '1-1', 'asked', None), ('z-one', '1-1', 'asked', 'new')] and not j['left'] and not j['failed'] and j['error'] is None and j['log'] is None" $I z-one o-one
 is "all the rest is said elsewhere" "$(grep -o "=== Plan\|Finished making\|^installing o-one" /tmp/err | sort | xargs)" "=== Plan Finished making installing o-one"
 j "and once more" 0 "not j['installed'] and names('current') == 'o-one z-one' and e is None" $I z-one o-one; pacman -D --asdeps o-one > /dev/null; j "marked" 0 "names('marked') == 'o-one' and names('current') == 'o-one z-one'" $I z-one o-one
 HAS=o-other j "some of it can't be" 8 "names('installed') == 'o-other' and why('failed') == {'z-bad': ('build', 'z-bad', 'failed'), 'z-on': ('build', 'z-on', 'z-bad', 'needs')} and e == ('build', 'z-bad')" $I z-on z-bad o-other; drop o-other
 j "it can't be installed" 6 "why('failed') == {'z-lie': ('needs', 'o-other', 'z-lie')} and e == ('needs', 'o-other', 'z-lie')" $I z-lie
 HAS=z-was j "some of it was left out" 4 "names('installed') == 'z-was' and why('left') == {'z-none': ('missing', 'z-none')} and e == ('missing', 'z-none') and not j['failed']" $I -k z-was z-none
 j "one that would remove something" 16 "e == ('removes', 'z-is', 'z-was') and not j['installed']" $I z-is; HAS=z-is NOT=z-was j "and did" 0 "names('removed') == 'z-was' and names('installed') == 'z-is'" $I --replace z-is
+echo "--- what was there is gone"
+rm -rf /tmp/plan; ${AS:-} simaur fetch o-one /tmp/plan > /dev/null; drop o-one; NOT=o-one NEVER="up to date" j "nothing says that it's there" 12 "e == ('changed',) and not j['current']" $I --from /tmp/plan
+rm -rf /tmp/plan; pacman -S --noconfirm o-one > /dev/null 2>&1; ${AS:-} simaur fetch o-one o-other /tmp/plan > /dev/null; drop o-one; NOT="o-one o-other" j "neither together with others" 12 "e == ('changed',)" $I --from /tmp/plan
+rm -rf /tmp/plan; pacman -S --noconfirm o-one > /dev/null 2>&1
 echo "--- update"
 aur <<'P'
 add('z-one', p('z-one', ver='2', more='depends=(o-dep)')); add('z-is', p('z-is', ver='2', build='return 1'))

@@ -27,6 +27,11 @@ pub enum Verdict {
     /** Nobody has looked through it, or only through an older state that won't do. */ New,
     /** VAUR couldn't be asked, didn't answer as it should, or wasn't to be asked. */ Unknown,
 }
+impl Verdict {
+    /// For other programs.
+    pub fn name(&self) -> &'static str { match self { Verdict::Safe => "safe", Verdict::Unsafe { .. } => "unsafe", Verdict::New => "new", Verdict::Unknown => "unknown" } }
+    pub(crate) fn danger(&self) -> (u8, &str) { if let Verdict::Unsafe { danger, why } = self { (*danger, why) } else { (0, "") } }
+}
 /// Its answer about one package, if it's one: none without a word about how that was judged. What's safe comes with the state that is, or else it isn't known to be.
 pub fn judged(j: &Json) -> Result<(Verdict, Option<String>), Miss> {
     Ok(match (j.get("Status").ok_or(Miss::Server)?, j.text("Commit").filter(|c| is_commit(c))) {

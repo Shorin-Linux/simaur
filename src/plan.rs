@@ -43,7 +43,7 @@ pub struct Part { pub recipe: Recipe, pub packages: Vec<(String, For)> }
 impl Part { pub(crate) fn names(&self) -> Vec<&str> { self.packages.iter().map(|p| p.0.as_str()).collect() } }
 /// An installed one that goes, as it can't be there together with a new one.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Gone { pub name: String, pub version: String, pub by: String, /** pacman would do the same without asking when it updates the system, as a repository says that `by` takes its place, or both are from the same recipe. */ pub automatic: bool }
+pub struct Gone { pub name: String, pub version: String, pub by: String, /** `by` stays in its place, and either a repository says that it does, with which pacman doesn't ask either when it updates the system, or it's from the same recipe, which doesn't make the old one any more. */ pub automatic: bool }
 
 /// Something that's needed and that several provide. The first of them was taken, and [`Options::prefer`] takes another one.
 #[derive(Clone, PartialEq, Debug)]
@@ -315,8 +315,10 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
         let names: Vec<&str> = l.iter().filter(|o| lost.iter().any(|d| o.serves(d))).filter_map(by).collect();
         return Err(blame(Fail::Breaks(broken), &names));
     }
-    let recipe = |n: &str| p.aur.iter().find(|a| a.packages.iter().any(|q| q.0 == n)).map(|a| a.recipe.base.as_str());
-    let takes = |n: &str, l: &Local| instead.iter().any(|i| i.0 == n && i.1.iter().any(|r| fits(&l.name, &l.version, &[], r))) || recipe(n).is_some_and(|b| noted(&l.name, &l.version, "BASE").as_deref() == Some(b)) && pacman::foreign().contains(&l.name);
+    let recipe = |n: &str| p.aur.iter().find(|a| a.packages.iter().any(|q| q.0 == n)).map(|a| &a.recipe);
+    // What goes again after the build takes nobody's place.
+    let stays = |n: &str| p.repository.iter().map(|q| (&q.item.name, q.why)).chain(p.aur.iter().flat_map(|a| &a.packages).map(|q| (&q.0, q.1))).any(|q| q.0 == n && q.1 != For::Build);
+    let takes = |n: &str, l: &Local| stays(n) && (instead.iter().any(|i| i.0 == n && i.1.iter().any(|r| fits(&l.name, &l.version, &[], r))) || recipe(n).is_some_and(|r| !r.info.packages().any(|q| q == l.name) && noted(&l.name, &l.version, "BASE").as_deref() == Some(&r.base)) && pacman::foreign().contains(&l.name));
     let remove: Vec<Gone> = gone.into_iter().map(|(l, by)| { let own = new.iter().find(|n| is_against(n, &l) && takes(&n.name, &l)); Gone { automatic: own.is_some(), by: own.map_or(by, |n| n.name.clone()), name: l.name, version: l.version } }).collect();
     if ask.o.keeps && let Some(why) = unasked(&remove) { let Fail::Removes { by, .. } = &why else { return Err(why.into()) }; let by = by.clone(); return Err(blame(why, &[&by])); }
     p.remove = remove;
@@ -324,6 +326,8 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     if !w.renew { p.mark = p.current.iter().filter(|c| l.iter().any(|l| l.name == c.name && pacman::is_for_others(l)) && (!p.asdeps || borrowed.contains_key(&c.name))).cloned().collect(); }
     Ok(p)
 }
+/// Whether that one is there because the user wants it.
+fn is_own(l: &[Local], n: &str) -> bool { l.iter().any(|l| l.name == n && !pacman::is_for_others(l)) }
 /// Which of these can't go without somebody having said so.
 pub fn unasked(v: &[Gone]) -> Option<Fail> { let by = &v.iter().find(|g| !g.automatic)?.by; Some(Fail::Removes { by: by.clone(), gone: v.iter().filter(|g| !g.automatic && g.by == *by).map(|g| g.name.clone()).collect() }) }
 /// What pacman would install for all these. `picks` are what's to be taken for something that's needed.
@@ -368,11 +372,13 @@ fn fetch(parts: &mut Vec<Part>, v: &[Found], ask: &Ask) -> Result<bool, (Fail, S
 }
 
 impl Plan {
+    /// Whether what was there when it was planned still is. If it isn't, it has to be planned anew.
+    pub fn is_still(&self) -> bool { let l = pacman::locals(); self.current.iter().all(|c| l.iter().any(|l| l.name == c.name)) }
     /// Whether all of it is there already.
     pub fn is_done(&self) -> bool {
         let (l, borrowed) = (pacman::locals(), root::borrowed());
         let has = |n: &str| l.iter().find(|l| l.name == n && (!pacman::is_for_others(l) || self.asdeps && !borrowed.contains_key(n)));
-        self.mark.iter().all(|m| has(&m.name).is_some()) && self.repository.iter().filter(|p| p.why == For::Asked).all(|p| has(&p.item.name).is_some())
+        self.current.iter().all(|c| l.iter().any(|l| l.name == c.name)) && self.mark.iter().all(|m| has(&m.name).is_some()) && self.repository.iter().filter(|p| p.why == For::Asked).all(|p| has(&p.item.name).is_some())
             && self.aur.iter().all(|p| p.packages.iter().filter(|n| n.1 == For::Asked).all(|n| has(&n.0).is_some_and(|l| !self.rebuild && !p.recipe.is_moving() && !is_behind(&l.version, &p.recipe.info.version))))
     }
     /// Why it can't be done if nothing that's installed may go for a new one, but for what pacman itself would replace: see [`Options::keeps`].
@@ -408,10 +414,16 @@ impl Plan {
     }
     /// Whether that one is to stay by what was asked for.
     fn has_mark(&self, m: &Item) -> bool { self.mark.iter().any(|n| n.name == m.name) || self.repository.iter().any(|p| p.item.name == m.name && p.why == For::Asked) }
-    fn reason(&self, w: For) -> Reason { match w { For::Asked if self.asdeps => Reason::Other, For::Asked => Reason::Own, _ => Reason::Aside } }
+    /// What an installed one has to go for stays there even if what needs it can't be built, or neither of them would be left. Whatever takes its place becomes what that was, as with pacman.
+    fn reason(&self, n: &str, w: For, is_own: &dyn Fn(&str) -> bool) -> Reason {
+        if w == For::Asked { return if self.asdeps { Reason::Other } else { Reason::Own }; }
+        let old: Vec<&Gone> = self.remove.iter().filter(|g| w == For::Needed && g.by == n).collect();
+        if old.is_empty() { Reason::Aside } else if old.iter().any(|g| g.automatic && is_own(&g.name)) { Reason::Own } else { Reason::Other }
+    }
     /// What has to be run as root before anything is built, if there's something: installs what's from pacman's repositories, and marks what's there already.
     pub fn before(&self) -> Option<Action<'_>> {
-        let a = Action { mark: self.mark.iter().map(|m| (m.clone(), self.reason(For::Asked))).collect(), want: self.repository.iter().map(|p| (p.item.clone(), self.reason(p.why))).collect(), files: vec![], plan: self.repository.iter().map(|p| p.item.clone()).collect(), gone: self.remove.clone() };
+        let l = if self.remove.is_empty() { vec![] } else { pacman::locals() };
+        let a = Action { mark: self.mark.iter().map(|m| (m.clone(), self.reason(&m.name, For::Asked, &|_| false))).collect(), want: self.repository.iter().map(|p| (p.item.clone(), self.reason(&p.item.name, p.why, &|n| is_own(&l, n)))).collect(), files: vec![], plan: self.repository.iter().map(|p| p.item.clone()).collect(), gone: self.remove.clone() };
         (!a.want.is_empty() || !a.mark.is_empty()).then_some(a)
     }
     /// What has to be run as root once the packages of this part are built. That's nothing if it has none that stay, if they're there already, or if they can't be there before a later part is.
@@ -419,7 +431,7 @@ impl Plan {
         let l = pacman::locals();
         let before = if n == 0 { vec![] } else { self.ready(n - 1, built, &l) };
         let files: Vec<&Built> = self.ready(n, built, &l).into_iter().filter(|b| !before.iter().any(|o| std::ptr::eq(*o, *b))).collect();
-        let want: Vec<(Item, Reason)> = files.iter().map(|b| (Item { repo: "local".into(), name: b.local.name.clone(), version: b.local.version.clone() }, self.reason(self.why(b)))).collect();
+        let want: Vec<(Item, Reason)> = files.iter().map(|b| (Item { repo: "local".into(), name: b.local.name.clone(), version: b.local.version.clone() }, self.reason(&b.local.name, self.why(b), &|n| is_own(&l, n)))).collect();
         (!files.is_empty()).then(|| Action { mark: vec![], plan: want.iter().map(|w| w.0.clone()).collect(), want, files, gone: self.remove.clone() })
     }
     /// Of the packages of the parts up to this one those that can be installed by then and aren't yet.
@@ -446,8 +458,8 @@ impl Plan {
             ("repository", self.repository.iter().map(|p| { let [n, v] = of(&p.item); [("repo", (&p.item.repo).into()), n, v, ("size", p.size.into()), ("for", p.why.name().into())].into() }).collect::<Vec<_>>().into()),
             ("aur", self.aur.iter().enumerate().map(|(i, p)| {
                 let r = &p.recipe;
-                let (verdict, danger, why) = match &r.verdict { Verdict::Safe => ("safe", 0, ""), Verdict::Unsafe { danger, why } => ("unsafe", *danger, why.as_str()), Verdict::New => ("new", 0, ""), Verdict::Unknown => ("unknown", 0, "") };
-                [("base", (&r.base).into()), ("version", (&r.info.version).into()), ("moving", r.is_moving().into()), ("url", (&r.url).into()), ("commit", (&r.commit).into()), ("verdict", verdict.into()), ("danger", u64::from(danger).into()), ("reason", why.into()),
+                let (danger, why) = r.verdict.danger();
+                [("base", (&r.base).into()), ("version", (&r.info.version).into()), ("moving", r.is_moving().into()), ("url", (&r.url).into()), ("commit", (&r.commit).into()), ("verdict", r.verdict.name().into()), ("danger", u64::from(danger).into()), ("reason", why.into()),
                     ("packages", p.packages.iter().map(|n| [("name", (&n.0).into()), ("for", n.1.name().into())].into()).collect::<Vec<_>>().into()),
                     ("needs", others(&self.aur, i, &r.info.needs(&p.names())).into_iter().map(|n| Json::from(&self.aur[n].recipe.base)).collect::<Vec<_>>().into()),
                     ("files", r.files.iter().map(|f| [("path", (&f.path).into()), ("size", (f.bytes.len() as u64).into()), ("runs", f.runs.into())].into()).collect::<Vec<_>>().into())].into()
@@ -482,7 +494,7 @@ impl Plan {
         for p in &self.aur { fs::create_dir(d.join(&p.recipe.base))?; p.recipe.write(&d.join(&p.recipe.base))?; }
         Ok(fs::write(d.join(LIST), self.whole()?.write() + "\n")?)
     }
-    /// Reads it back, if it's still just what was saved. With `id` it also has to be that one.
+    /// Reads it back, if it's still just what was saved. With `id` it also has to be that one. `left`, `choices` and `unchecked` are empty then: they do nothing, and `id` doesn't stand for them, so whoever wants to show them keeps them from when it was planned.
     pub fn load(d: &Path, id: Option<&str>) -> Result<Plan, Fail> {
         use std::io::Read;
         let mut s = String::new();
@@ -637,6 +649,10 @@ pub mod tests {
         assert_eq!(p.before().as_ref().map(of), Some((1, "lib Aside, gcc Aside".to_owned(), 2, 1)));
         let own = |asdeps| { let mut p = Plan { repository: whole().repository, asdeps, ..Default::default() }; p.repository[1].why = For::Asked; p.before().as_ref().map(of) };
         assert_eq!((own(false), own(true)), (Some((0, "lib Aside, gcc Own".into(), 2, 0)), Some((0, "lib Aside, gcc Other".into(), 2, 0))));
+        // What's to be there instead of an installed one isn't cleared away again.
+        let instead = |w: For, automatic, asdeps| Plan { asdeps, remove: vec![Gone { automatic, by: "lib".into(), ..whole().remove.remove(0) }], ..whole() }.reason("lib", w, &|n| n == "old");
+        assert_eq!([instead(For::Needed, true, false), instead(For::Needed, false, false), instead(For::Build, false, false), instead(For::Asked, true, true)], [Reason::Own, Reason::Other, Reason::Aside, Reason::Other]);
+        assert_eq!((p.reason("lib", For::Needed, &|_| true), Plan { remove: vec![Gone { automatic: true, by: "lib".into(), ..whole().remove.remove(0) }], ..whole() }.reason("lib", For::Needed, &|_| false)), (Reason::Aside, Reason::Other));
         assert!(Plan::default().before().is_none() && Plan { mark: p.mark, ..Default::default() }.before().is_some());
     }
     #[test]
