@@ -1,0 +1,181 @@
+//! Asking pacman, as whoever we are: what's installed, what the repositories have, and what would happen. Nothing here changes anything.
+
+use std::path::Path;
+use std::process::Command;
+
+use crate::Fail;
+use crate::check::{Item, is_name};
+use crate::process::command;
+use crate::versions::{fits, wish};
+
+const LOCAL: &str = "/var/lib/pacman/local";
+const PACMAN: &str = "/usr/bin/pacman";
+
+/// A package that's installed, or as it would be.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Local { pub name: String, pub version: String, pub conflicts: Vec<String>, pub provides: Vec<String>, pub depends: Vec<String> }
+impl Local { pub fn serves(&self, dep: &str) -> bool { fits(&self.name, &self.version, &self.provides, dep) } }
+
+/// Everything installed. pacman takes ten times as long to say it.
+pub fn locals() -> Vec<Local> { std::fs::read_dir(LOCAL).into_iter().flatten().flatten().filter_map(|e| local(&std::fs::read_to_string(e.path().join("desc")).ok()?)).collect() }
+fn local(s: &str) -> Option<Local> {
+    let (mut l, mut part) = (Local::default(), "");
+    for s in s.lines() {
+        if s.starts_with('%') && s.ends_with('%') { part = s; continue; }
+        if s.is_empty() { continue; }
+        match part { "%NAME%" => l.name = s.into(), "%VERSION%" => l.version = s.into(), "%CONFLICTS%" => l.conflicts.push(s.into()), "%PROVIDES%" => l.provides.push(s.into()), "%DEPENDS%" => l.depends.push(s.into()), _ => {} }
+    }
+    (!l.name.is_empty()).then_some(l)
+}
+/// What pacman has noted about an installed one, under a name like `BUILDDATE`.
+pub fn noted(name: &str, version: &str, what: &str) -> Option<String> {
+    let s = std::fs::read_to_string(Path::new(LOCAL).join(format!("{name}-{version}")).join("desc")).ok()?;
+    s.lines().skip_while(|x| x.strip_prefix('%').and_then(|x| x.strip_suffix('%')) != Some(what)).nth(1).filter(|v| !v.is_empty()).map(str::to_owned)
+}
+
+/// From pacman's own words, in English.
+fn failed(out: &str) -> Fail {
+    let has = |s: &str| out.contains(s);
+    // There's never been one, so nothing's to be found in it.
+    if has("database file for") || has("could not find database") { return Fail::Outdated(vec![]); }
+    if let Some(l) = out.lines().find_map(|l| l.split_once("target not found: ").or(l.split_once("unable to satisfy dependency '")).or(l.split_once("cannot resolve \""))) {
+        let by = l.1.rsplit_once(" of \"").map(|b| b.1.trim_end_matches('"')).or(l.1.rsplit_once("required by ").map(|b| b.1)).unwrap_or("");
+        return Fail::Needs { what: clean(l.1.split(['\'', '"', ',', ' ']).next().unwrap_or("")), by: clean(by.trim()) };
+    }
+    // ":: installing x (2-1) breaks dependency 'x=1' required by y"
+    let mut v: Vec<String> = out.lines().filter(|l| l.contains(" breaks dependency '")).filter_map(|l| Some(clean(l.rsplit_once(" required by ")?.1.trim()))).collect();
+    v.sort();
+    v.dedup();
+    if !v.is_empty() { return Fail::Breaks(v); }
+    let l = out.lines().rfind(|l| l.starts_with("error:")).or_else(|| out.lines().rfind(|l| !l.trim().is_empty())).unwrap_or("");
+    Fail::Other(clean(l.trim_start_matches("error:")))
+}
+/// Without what a terminal would do more with than show it, and without what turns the words around.
+pub fn clean(s: &str) -> String { s.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')).collect::<String>().trim().to_owned() }
+
+fn said(args: &[&str], more: &[String]) -> Result<String, String> {
+    let mut c: Command = command(PACMAN);
+    let o = c.args(args).arg("--").args(more).output().map_err(|e| e.to_string())?;
+    let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    if o.status.success() { Ok(out.into_owned()) } else { Err(format!("{out}\n{err}")) }
+}
+
+/// A package from a repository that would be installed: which one, how much of it has to be downloaded, and as what it would be there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Far { pub item: Item, pub size: u64, pub local: Local }
+/// What `pacman -S` would install for these, each as `name`, `repo/name` or what something else needs.
+pub fn plan(targets: &[String]) -> Result<Vec<Far>, Fail> { if targets.is_empty() { Ok(vec![]) } else { plan_by("-Sp", targets) } }
+/// The same for files, with `-Up`.
+pub fn plan_by(how: &str, what: &[String]) -> Result<Vec<Far>, Fail> { planned(&said(&[how, "--print-format", "%r|%n|%v|%s|%H|%P|%D"], what).map_err(|e| failed(&e))?).ok_or_else(|| Fail::Other(format!("pacman {how}"))) }
+fn planned(s: &str) -> Option<Vec<Far>> {
+    s.lines().filter(|l| l.contains('|')).map(|l| {
+        let [repo, name, version, size, conflicts, provides, depends] = l.split('|').collect::<Vec<_>>()[..] else { return None };
+        let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let item = Item::read(&format!("{repo} {name} {version}"))?;
+        Some(Far { size: size.parse().unwrap_or(0), local: Local { name: name.into(), version: version.into(), conflicts: words(conflicts), provides: words(provides), depends: words(depends) }, item })
+    }).collect()
+}
+/// Which of these needs a repository serves, and which none does.
+pub fn serve(needs: &[String]) -> Result<(Vec<String>, Vec<String>), Fail> {
+    let (mut v, mut rest) = (needs.to_vec(), vec![]);
+    while !v.is_empty() {
+        let Err(e) = said(&["-Sddp", "--print-format", "%n"], &v) else { break };
+        // It names all of those at once.
+        let gone: Vec<&str> = e.lines().filter_map(|l| l.split_once("target not found: ")).map(|x| x.1.trim()).collect();
+        let before = v.len();
+        v.retain(|d| if gone.contains(&d.as_str()) { rest.push(d.clone()); false } else { true });
+        if v.len() == before || e.contains("database file for") { return Err(failed(&e)); }
+    }
+    Ok((v, rest))
+}
+/// Which of these a repository has, by just this name.
+pub fn there(names: &[String]) -> Result<Vec<String>, Fail> {
+    let names: Vec<&String> = names.iter().filter(|n| is_name(n)).collect();
+    if names.is_empty() { return Ok(vec![]); }
+    let o = command(PACMAN).args(["-Si", "--"]).args(names).output()?;
+    // It's also an error if some aren't there. But if there's a list it doesn't have yet, nobody can tell.
+    if let f @ Fail::Outdated(_) = failed(&String::from_utf8_lossy(&o.stderr)) { return Err(f); }
+    Ok(String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split_once(" : ")).filter(|(k, _)| k.trim() == "Name").map(|(_, n)| n.to_owned()).collect())
+}
+/// What belongs to these groups, each with its group.
+pub fn groups(names: &[String]) -> Vec<(String, String)> {
+    let names: Vec<&String> = names.iter().filter(|n| is_name(n)).collect();
+    if names.is_empty() { return vec![]; }
+    let mut c = command(PACMAN);
+    c.args(["-Sg", "--"]).args(names).stderr(std::process::Stdio::null());
+    // It's also an error if some aren't there.
+    c.output().map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split_once(' ')).filter(|(_, n)| is_name(n)).map(|(g, n)| (g.to_owned(), n.to_owned())).collect()).unwrap_or_default()
+}
+/// What's installed that no repository has.
+pub fn foreign() -> Vec<String> { said(&["-Qmq"], &[]).unwrap_or_default().lines().map(str::to_owned).collect() }
+/// Whether the user holds this one back.
+pub fn is_ignored(patterns: &[String], name: &str) -> bool {
+    let c = |s: &str| std::ffi::CString::new(s).unwrap_or_default();
+    // SAFETY: two texts that end where they should.
+    patterns.iter().any(|p| unsafe { libc::fnmatch(c(p).as_ptr(), c(name).as_ptr(), 0) } == 0)
+}
+/// One of pacman's settings, which may have several values.
+pub fn setting(name: &str) -> Vec<String> { command("/usr/bin/pacman-conf").arg(name).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect()).unwrap_or_default() }
+
+/// Whether two of them can't be there together.
+pub fn is_against(a: &Local, b: &Local) -> bool { let hit = |a: &Local, b: &Local| a.conflicts.iter().any(|c| b.serves(c)); a.name != b.name && (hit(a, b) || hit(b, a)) }
+/// Which installed packages the new ones can't be together with, each with one of those.
+pub fn conflicts(new: &[Local], locals: &[Local]) -> Vec<(Local, String)> {
+    // Those that are replaced by another version of themselves don't count.
+    let mut v: Vec<(Local, String)> = locals.iter().filter(|l| !new.iter().any(|n| n.name == l.name)).filter_map(|l| Some((l.clone(), new.iter().find(|n| is_against(n, l))?.name.clone()))).collect();
+    v.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    v
+}
+/// Which installed packages wouldn't work any more with the new ones there and those others gone.
+pub fn broken(new: &[Local], gone: &[Local], locals: &[Local]) -> Vec<String> {
+    let goes = |l: &Local| gone.iter().chain(new).any(|g| g.name == l.name);
+    let (old, stay): (Vec<&Local>, Vec<&Local>) = locals.iter().partition(|l| goes(l));
+    let mut v: Vec<String> = stay.iter().filter(|l| l.depends.iter().any(|d| old.iter().any(|o| o.serves(d)) && !new.iter().any(|n| n.serves(d)) && !stay.iter().any(|s| s.serves(d)))).map(|l| l.name.clone()).collect();
+    v.sort();
+    v
+}
+/// Without what goes with a need besides its name and version.
+pub fn is_need(d: &str) -> bool { is_name(wish(d).0) && d.bytes().all(|b| b.is_ascii_graphic()) }
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    pub fn l(name: &str, version: &str, conflicts: &[&str], provides: &[&str], depends: &[&str]) -> Local { let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect(); Local { name: name.into(), version: version.into(), conflicts: v(conflicts), provides: v(provides), depends: v(depends) } }
+
+    #[test]
+    fn reads_what_is_installed() {
+        let s = "%NAME%\nwechat-appimage\n\n%VERSION%\n4.1.13-8\n\n%DEPENDS%\nfuse2\n\n%CONFLICTS%\nwechat\nwechat-bin\n\n%PROVIDES%\nwechat\n\n";
+        assert_eq!(local(s).unwrap(), l("wechat-appimage", "4.1.13-8", &["wechat", "wechat-bin"], &["wechat"], &["fuse2"]));
+        assert_eq!(local(""), None);
+    }
+    #[test]
+    fn plans() {
+        let have = [l("nss", "3.1-1", &[], &[], &[]), l("pulseaudio", "17-1", &[], &[], &[]), l("jack", "1-1", &["pipewire-pulse"], &[], &[]), l("simv", "0.1-1", &["simv"], &["simv"], &[])];
+        let p = planned("extra|nss|3.2-1|1000|||glibc  zlib>=1\nextra|pipewire-pulse|1:1.6-1|500|pulseaudio|pulse-native-provider|\n").unwrap();
+        assert_eq!((p.len(), p[0].size, p[0].local.depends.len()), (2, 1000, 2));
+        let new: Vec<Local> = p.into_iter().map(|p| p.local).collect();
+        assert_eq!(conflicts(&new, &have).into_iter().map(|c| (c.0.name, c.1)).collect::<Vec<_>>(), [("jack".to_owned(), "pipewire-pulse".to_owned()), ("pulseaudio".into(), "pipewire-pulse".into())]);
+        assert_eq!((planned("extra|a b|1|1|||\n"), planned("")), (None, Some(vec![])));
+    }
+    #[test]
+    fn what_would_not_work_any_more() {
+        let have = [l("lib", "1-1", &[], &["lib.so=1"], &[]), l("app", "1-1", &[], &[], &["lib.so=1"]), l("tool", "1-1", &[], &[], &["lib"]), l("other", "1-1", &[], &[], &["nothing"])];
+        assert_eq!(broken(&[l("lib-git", "2-1", &["lib"], &["lib"], &[])], &have[..1], &have), ["app"]);
+        assert_eq!(broken(&[l("lib", "2-1", &[], &["lib.so=2"], &[])], &[], &have), ["app"]);
+        assert!(broken(&[l("lib-git", "2-1", &["lib"], &["lib", "lib.so=1"], &[])], &have[..1], &have).is_empty());
+    }
+    #[test]
+    fn says_what_is_wrong() {
+        let needs = |a: &str, b: &str| Fail::Needs { what: a.into(), by: b.into() };
+        for (s, t) in [
+            ("warning: cannot resolve \"gtkmm>=2\", a dependency of \"b\"\nerror: failed to prepare transaction (could not satisfy dependencies)", needs("gtkmm>=2", "b")),
+            (":: unable to satisfy dependency 'glibc<2' required by old1\nerror: failed to prepare transaction (could not satisfy dependencies)", needs("glibc<2", "old1")),
+            ("error: target not found: nosuch", needs("nosuch", "")),
+            ("warning: database file for 'core' does not exist (use '-Sy' to download)\nerror: target not found: gtk3", Fail::Outdated(vec![])),
+            (":: installing x (2-1) breaks dependency 'x=1' required by y\n:: installing x (2-1) breaks dependency 'x<2' required by b\nerror: failed to prepare transaction (could not satisfy dependencies)", Fail::Breaks(vec!["b".into(), "y".into()])),
+            ("error: what is\u{1b}[2J this", Fail::Other("what is[2J this".into())),
+        ] { assert_eq!(failed(s), t, "{s}"); }
+        assert!(is_ignored(&["linux*".into(), "b".into()], "linux-zen") && !is_ignored(&["linux".into()], "linux-zen"));
+        assert!(is_need("libstdc++.so=6-64") && !is_need("--root=/") && !is_need("a b") && !is_need("a\u{1b}"));
+    }
+}
