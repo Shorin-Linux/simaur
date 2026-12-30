@@ -17,6 +17,7 @@ simaur：从 AUR 和软件库安装软件包
       --aur 地址               使用另一个 AUR 服务器，地址以 https:// 开头
       --no-vaur                不使用 VAUR 的判定
       --unsafe 软件包          允许安装 VAUR 判定为不安全的软件包，可多次使用
+      --keep-sources           保留下载的源文件，供下一次构建使用
       --sandbox                沙盒不可用时停止
       --sudo 程序              用于取得 root 权限的程序，默认为 sudo
       --user 用户              以 root 身份运行时，用于构建的用户，默认使用临时用户

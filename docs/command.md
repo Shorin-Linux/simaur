@@ -127,6 +127,16 @@ VAUR 只审查官方 AUR 中的软件包。它的判定按照软件包的名称�
 
 simaur 不运行 PKGBUILD 中的 `check()`，也不安装只用于测试的依赖（`checkdepends`），因为运行测试通常比构建本身更久，而且有些测试只能在发布者的环境中通过。
 
+### 保留源文件
+
+simaur 默认在构建之后删除下载的源文件。如果你经常重新构建同一个软件包，或者软件包的源文件很大，请使用 `--keep-sources` 保留它们：
+
+```bash
+simaur update --keep-sources
+```
+
+源文件保存在缓存目录中，每个软件包基础一个子目录。下一次使用这个选项时，makepkg 只下载缺少的文件，并且只获取 Git 仓库中新的提交。simaur 只保留构建文件列出的内容，因此旧版本的源文件会自动删除。如果保留的文件已损坏或者与校验和不符，simaur 会重新下载。
+
 ## 沙盒
 
 如果安装了 bubblewrap，simaur 就在沙盒中构建。构建过程看不到你的文件，也不能连接本机和局域网。来自 AUR 的构建依赖不会安装到系统中。
@@ -159,6 +169,7 @@ simaur install --yes --user shorin downgrade
 | `--aur 地址` | `install`、`plan`、`fetch`、`updates`、`update` | 使用这个 AUR 服务器，不能与 `--from` 一起使用 |
 | `--no-vaur` | `install`、`plan`、`fetch`、`updates`、`update` | 不使用 VAUR，不能与 `--from` 一起使用 |
 | `--unsafe 软件包` | `install`、`update` | 允许安装 VAUR 判定为不安全的软件包，可多次使用 |
+| `--keep-sources` | `install`、`update` | 保留下载的源文件，供下一次构建使用。以 root 身份运行时不能使用 |
 | `--sandbox` | `install`、`update`、`plan`、`fetch` | 沙盒不可用时停止 |
 | `--sudo 程序` | `install`、`update` | 用于取得 root 权限的程序，默认为 `sudo` |
 | `--user 用户` | 全部 | 以 root 身份运行时，用于构建的用户 |
@@ -194,4 +205,5 @@ simaur install --yes --user shorin downgrade
 ## 文件
 
 - `~/.cache/simaur`：缓存目录，使用环境变量 `XDG_CACHE_HOME` 可以更改位置。以 root 身份运行时，缓存目录是 `/var/cache/simaur`。simaur 没有运行时，你可以随时删除它。如果 simaur 被强制终止，它会在下一次运行时清理留下的工作目录。
+- `~/.cache/simaur/sources`、`~/.cache/simaur/sources-open`：使用 `--keep-sources` 时保留的源文件，分别用于在沙盒中和沙盒外构建的软件包。
 - `/var/cache/simaur/tools`：记录只为构建而安装的软件包。如果安装中途断电，simaur 下一次安装软件包时会移除它们。

@@ -71,13 +71,15 @@ impl Run {
         let root = user::is_root();
         if a.user.is_some() && !root { return Err(usage(tr!("只有以 root 身份运行时才能使用 --user。", "--user is only for root."))); }
         if let Some(n) = a.user.as_ref().filter(|n| user::ordinary(n).is_none()) { return Err(usage(tr!("用户 {n} 不存在，或者是 root。", "there's no user {n}, or it's root."))); }
+        // Whoever builds has nothing there that stays.
+        if a.keep_sources && root { return Err(usage(tr!("以 root 身份运行时不能使用 --keep-sources。", "--keep-sources isn't for root."))); }
         let var = |k| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
         let cache = if root { "/var/cache/simaur".into() } else { var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache"))).ok_or_else(|| usage(tr!("未设置 HOME。", "HOME isn't set.")))?.join("simaur") };
         let log = if a.quiet { Some(log(&cache)?) } else { None };
         let user = if root { Some(User::new(a.user.as_deref()).map_err(|e| { wrong(&e); Over(1) })?) } else { None };
         let mut o = Options::new(user.as_ref().and_then(|u| Some(u.room.as_ref()?.path().to_owned())).unwrap_or(cache));
         (o.asdeps, o.partial, o.history, o.prefer) = (a.asdeps, a.partial, a.history, a.prefer.clone());
-        o.vaur = !a.no_vaur;
+        (o.vaur, o.keep_sources) = (!a.no_vaur, a.keep_sources);
         if let Some(u) = &a.aur { o.aur = u.clone(); }
         Ok(Run { a, o, user, me, log })
     }

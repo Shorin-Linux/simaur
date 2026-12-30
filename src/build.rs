@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use crate::check::{is_name, is_version};
 use crate::jail::{Run, WITH, jail, weight, writes};
 use crate::pacman::{Local, clean};
 use crate::plan::{For, Plan, sum_of};
-use crate::process::{Plain, Room, watched};
+use crate::process::{Plain, Room, remove, watched};
 use crate::recipe::Recipe;
 use crate::versions::wish;
 use crate::{Fail, Options, web};
@@ -75,7 +75,7 @@ fn is_signed(s: &str) -> bool {
 /// Why makepkg didn't go on, by what it says. `lost` if something couldn't be reached.
 fn failed(out: &str, lost: bool, base: &str) -> Fail {
     let has = |s: &str| out.contains(s);
-    let why = if FULL.iter().any(|s| has(s)) { return Fail::Space } else if has("PGP signatures could not be verified") { Why::Signature } else if has("did not pass the validity check") { Why::Sums }
+    let why = if FULL.iter().any(|s| has(s)) { return Fail::Space } else if has("PGP signatures could not be verified") { Why::Signature } else if has("did not pass the validity check") { Why::Sums } else if has(" is not a clone of ") { Why::Sources }
         else if has("Failure while downloading") || has("Failure while updating") || has("Failure while cloning") { if lost || ALONE.iter().any(|s| has(s)) { return Fail::Offline; } Why::Sources } else { Why::Failed };
     Fail::Build { base: base.into(), why }
 }
@@ -186,13 +186,41 @@ impl Plan {
     /// What a package is there for.
     pub fn why(&self, b: &Built) -> For { self.aur.iter().filter(|p| p.recipe.base == b.base).flat_map(|p| &p.packages).find(|n| n.0 == b.local.name).map_or(For::Build, |n| n.1) }
 }
+/// Where what's fetched for a recipe is kept. What was shut in could have left something there for git to run, so what isn't has a place of its own.
+fn place(o: &Options, base: &str, shut: bool) -> Option<PathBuf> { o.keep_sources.then(|| o.cache.join(if shut { "sources" } else { "sources-open" }).join(base)) }
+/// Keeps of a folder what the recipe names, and that's only if nobody else has put it there meanwhile.
+fn keep(from: &Path, to: &Path, r: &Recipe) {
+    let all = r.info.sources();
+    for e in fs::read_dir(from).into_iter().flatten().flatten() {
+        let n = e.file_name();
+        // What hasn't come to its end yet, and what makepkg calls something else than it's called there.
+        let n = n.to_str().map(|n| [".part", ".fossil"].iter().find_map(|e| n.strip_suffix(e)).unwrap_or(n));
+        if !n.is_some_and(|n| all.iter().any(|s| s.contains(n))) { remove(&e.path()); }
+    }
+    if let Some(p) = to.parent() && fs::create_dir_all(p).is_ok() { fs::rename(from, to).ok(); }
+}
 fn make(r: &Recipe, names: &[&str], built: &[Built], shut: bool, o: &Options, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Vec<Built>, Fail> {
-    let room = Room::new(&o.cache)?;
+    let kept = place(o, &r.base, shut);
+    let mut first = true;
+    loop {
+        let room = Room::new(&o.cache)?;
+        let from = room.path().join("from");
+        // As long as it's used it's in the workroom, where nobody else has it.
+        let had = first && kept.as_ref().is_some_and(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir()) && fs::rename(p, &from).is_ok());
+        if !had { fs::create_dir(&from)?; }
+        let made = once(&room, r, names, built, shut, stop, tell);
+        // That may be what's wrong, so once more without it.
+        if had && !stop.load(Relaxed) && matches!(made, Err(Fail::Build { why: Why::Sources | Why::Sums | Why::Signature, .. })) { first = false; continue; }
+        if let Some(p) = &kept && !matches!(made, Err(Fail::Space)) { keep(&from, p, r); }
+        return made;
+    }
+}
+fn once(room: &Room, r: &Recipe, names: &[&str], built: &[Built], shut: bool, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Vec<Built>, Fail> {
     let d = room.path();
-    for n in ["recipe", "from"] { fs::create_dir(d.join(n))?; }
+    fs::create_dir(d.join("recipe"))?;
     r.write(&d.join("recipe"))?;
     File::create(d.join("pacman.conf"))?.write_all(b"[options]\nArchitecture = auto\n")?;
-    keys(d, r, shut, &room, stop)?;
+    keys(d, r, shut, room, stop)?;
     let mut shown = Plain::default();
     let (mut own, mut with) = (vec!["--nocheck"], false);
     let from = d.join("from");
@@ -255,7 +283,7 @@ mod tests {
     fn what_it_says() {
         assert_eq!(["a.tar.gz.sig", "https://a/b.asc?raw=1", "Release.sig::http://a/Release.gpg", "p::git+https://x/p#tag=1?signed", "a.tar", "signed.tar", "x::https://a/b.asc"].map(is_signed), [true, true, true, true, false, false, false]);
         let why = |w| Fail::Build { base: "a".into(), why: w };
-        for (s, lost, f) in [("curl: (6) Could not resolve host: x\n==> ERROR: Failure while downloading https://x", false, Fail::Offline), ("==> ERROR: Failure while downloading x", true, Fail::Offline), ("==> ERROR: Failure while downloading x", false, why(Why::Sources)), ("==> ERROR: A failure occurred in build().", true, why(Why::Failed)), ("cc: No space left on device", false, Fail::Space), ("==> ERROR: One or more files did not pass the validity check!", false, why(Why::Sums)), ("==> ERROR: One or more PGP signatures could not be verified!", false, why(Why::Signature))] { assert_eq!(failed(s, lost, "a"), f, "{s}"); }
+        for (s, lost, f) in [("curl: (6) Could not resolve host: x\n==> ERROR: Failure while downloading https://x", false, Fail::Offline), ("==> ERROR: Failure while downloading x", true, Fail::Offline), ("==> ERROR: Failure while downloading x", false, why(Why::Sources)), ("==> ERROR: A failure occurred in build().", true, why(Why::Failed)), ("cc: No space left on device", false, Fail::Space), ("==> ERROR: /x/a is not a clone of https://y/a", false, why(Why::Sources)), ("==> ERROR: One or more files did not pass the validity check!", false, why(Why::Sums)), ("==> ERROR: One or more PGP signatures could not be verified!", false, why(Why::Signature))] { assert_eq!(failed(s, lost, "a"), f, "{s}"); }
         let mut e = Ear::default();
         assert!(!e.hear(b"a\nCould not res") && e.hear(b"olve host") && e.hear(b"\nb") && !e.hear(b"\nc\n"));
         for _ in 0..100 { e.hear(&[b'x'; 9000]); }
@@ -304,6 +332,25 @@ mod tests {
         assert_eq!(of(&[(".PKGINFO", "a = b\n"), ("usr", "x"), (".INSTALL", "i")]), Some(("a = b\n".into(), Some(b"i".to_vec()))));
         assert_eq!(of(&[(".PKGINFO", "a")]), Some(("a".into(), None)));
         for no in [&[("usr", "x")][..], &[(".PKGINFO", "a"), (".PKGINFO", "b")], &[(".PKGINFO", "a"), ("./.INSTALL", "b")]] { assert_eq!(of(no), None, "{no:?}"); }
+    }
+
+    #[test]
+    fn what_is_kept() {
+        let t = tempfile::tempdir().unwrap();
+        let r = recipe("a", "\tsource = a-2.tar.gz::https://x/v2.tar.gz\n\tsource = git+https://x/tool.git#branch=main\n\tsource = fix.patch\n\tsource_x86_64 = https://x/a.bin");
+        let (from, to) = (t.path().join("from"), t.path().join("sources/a"));
+        let fill = || { for f in ["tool/objects/x", "a-2.tar.gz", "a.bin.part", "a-1.tar.gz", "other/x"] { let f = from.join(f); fs::create_dir_all(f.parent().unwrap()).unwrap(); fs::write(f, "1").unwrap(); } std::os::unix::fs::symlink("/usr", from.join("link")).unwrap(); };
+        let list = || { let mut v: Vec<String> = fs::read_dir(&to).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect(); v.sort(); v.join(" ") };
+        fill();
+        keep(&from, &to, &r);
+        assert_eq!((list(), from.exists()), ("a-2.tar.gz a.bin.part tool".into(), false));
+        // Somebody else was faster.
+        fs::write(to.join("theirs"), "").unwrap();
+        fill();
+        keep(&from, &to, &r);
+        assert!(list().contains("theirs") && from.exists());
+        let o = Options { keep_sources: true, ..Options::new(t.path().into()) };
+        assert_eq!((place(&o, "a", true), place(&o, "a", false), place(&Options { keep_sources: false, ..o.clone() }, "a", true)), (Some(to.clone()), Some(t.path().join("sources-open/a")), None));
     }
 
     // From here on packages are really built, in a system that was made for it, as a user made for it.

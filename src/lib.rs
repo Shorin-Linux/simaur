@@ -49,11 +49,12 @@ pub struct Options {
     /** What can't be installed is left out, and the rest is planned without it. */ pub partial: bool,
     /** Of several that provide what something else needs, these are taken, whatever pacman or the votes would say. */ pub prefer: Vec<String>,
     /** Recipes come with what they were before, and with all the AUR says about them. That's for whoever looks through them, and takes longer. */ pub history: bool,
+    /** What's fetched for a build stays in the cache for the next one of the same recipe. */ pub keep_sources: bool,
     pub(crate) patience: Patience,
 }
 impl Options {
     /// Shut in if that's possible here.
-    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, partial: false, prefer: vec![], history: false, patience: Patience::default() } }
+    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, partial: false, prefer: vec![], history: false, keep_sources: false, patience: Patience::default() } }
 }
 
 /// Why something can't be done, or wasn't.

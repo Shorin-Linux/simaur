@@ -17,6 +17,7 @@ Options:
       --aur ADDRESS              use another AUR, its address begins with https://
       --no-vaur                  do without the ratings of VAUR
       --unsafe PACKAGE           allow a package that VAUR rated unsafe, may be repeated
+      --keep-sources             keep what was downloaded for the next build
       --sandbox                  stop if there's no sandbox
       --sudo PROGRAM             the program to become root with, sudo by default
       --user USER                as root: the user to build as, a temporary one by default
