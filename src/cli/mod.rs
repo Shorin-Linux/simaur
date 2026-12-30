@@ -23,6 +23,7 @@ extern "C" fn stop(_: i32) { STOP.store(true, Relaxed); }
 const USAGE: u8 = 2;
 const REFUSED: u8 = 3;
 const UNSAFE: u8 = 5;
+const STOPPED: u8 = 130;
 /// As many logs are kept.
 const LOGS: usize = 10;
 
@@ -75,7 +76,7 @@ impl Run {
         let log = if a.quiet { Some(log(&cache)?) } else { None };
         let user = if root { Some(User::new(a.user.as_deref()).map_err(|e| { wrong(&e); Over(1) })?) } else { None };
         let mut o = Options::new(user.as_ref().and_then(|u| Some(u.room.as_ref()?.path().to_owned())).unwrap_or(cache));
-        o.asdeps = a.asdeps;
+        (o.asdeps, o.partial) = (a.asdeps, a.partial);
         Ok(Run { a, o, user, me, log })
     }
     fn go(&mut self) -> Result<(), Over> {
@@ -83,7 +84,7 @@ impl Run {
             What::Plan | What::Fetch => {
                 let p = self.for_json(|r| { r.shut_in()?; r.is_free()?; let p = simaur::plan(&r.a.names, &r.o, &STOP)?; if let Some(d) = &r.a.dir { r.rooted(|| p.save(d))?; } Ok(p) })?;
                 if self.a.json { put(&(p.json()?.write() + "\n")); } else { put(&words::plan(&p, colour())); self.warn_about(&p); if let Some(d) = &self.a.dir { done(&tr!("已保存到 {}", "saved to {}", d.display())); } }
-                Ok(())
+                match p.left.first() { Some((_, why)) if p.names.is_empty() => Err(Over(code(why))), _ => Ok(()) }
             }
             What::Updates => {
                 let u = self.for_json(|r| simaur::updates(&r.o, &STOP))?;
@@ -94,23 +95,43 @@ impl Run {
                 self.shut_in()?;
                 let u = simaur::updates(&self.o, &STOP)?;
                 self.show(&u);
-                let all: Vec<_> = u.list.iter().filter(|u| !u.ignored).collect();
-                let (no, yes): (Vec<_>, Vec<_>) = all.into_iter().partition(|u| matches!(u.verdict, Verdict::Unsafe { .. }) && !self.a.unsafe_too.contains(&u.name));
-                let names = |v: &[&simaur::Update]| v.iter().map(|u| u.name.clone()).collect::<Vec<_>>();
-                if !yes.is_empty() { let p = u.plan(&names(&yes), &self.o, &STOP)?; self.install(&p)?; }
-                if no.is_empty() { return Ok(()); }
-                wrong(&tr!("以下软件包被 VAUR 判定为不安全，未更新：{}", "not updated, as VAUR rated them unsafe: {}", names(&no).join(" ")));
-                Err(Over(UNSAFE))
+                let names: Vec<String> = u.list.iter().filter(|u| !u.ignored).map(|u| u.name.clone()).collect();
+                if names.is_empty() { return Ok(()); }
+                let p = u.plan(&names, &self.o, &STOP)?;
+                self.partly(p)
             }
             _ => {
                 self.shut_in()?;
                 let p = match self.a.dir.clone() { Some(d) => self.rooted(|| Plan::load(&d, self.a.id.as_deref()))?, None => simaur::plan(&self.a.names, &self.o, &STOP)? };
-                let is_done = if self.a.dir.is_some() { p.is_done() } else { p.repository.is_empty() && p.aur.is_empty() && p.mark.is_empty() };
-                if is_done { note(&if p.current.is_empty() { tr!("已安装，无需更新：{}", "installed and up to date: {}", p.names.join(" ")) } else { words::current(&p.current) }); return Ok(()); }
-                self.install(&p)
+                if self.a.partial { return self.partly(p); }
+                self.go_on(&p)
             }
         }
     }
+    fn go_on(&mut self, p: &Plan) -> Result<(), Over> {
+        let is_done = if self.a.dir.is_some() { p.is_done() } else { p.repository.is_empty() && p.aur.is_empty() && p.mark.is_empty() };
+        if !is_done { return self.install(p); }
+        if !p.unchecked.is_empty() { warn(&words::unchecked(p)); }
+        note(&if p.current.is_empty() { tr!("已安装，无需更新：{}", "installed and up to date: {}", p.names.join(" ")) } else { words::current(&p.current) });
+        Ok(())
+    }
+    /// Installs what can be of it, and says what can't.
+    fn partly(&mut self, mut p: Plan) -> Result<(), Over> {
+        for a in self.refused(&p.clone()) {
+            if !p.aur.iter().any(|b| b.recipe.base == a.recipe.base) { continue; }
+            let q = p.without(&[&a.recipe.base], &self.o, &STOP)?;
+            let gone: Vec<_> = p.names.iter().filter(|n| !q.names.contains(n)).map(|n| (n.clone(), Fail::Unsafe(vec![a.packages[0].0.clone()]))).collect();
+            p = q;
+            p.left.extend(gone);
+        }
+        let r = if p.names.is_empty() { Ok(()) } else { self.go_on(&p) };
+        if matches!(r, Err(Over(REFUSED | STOPPED))) { return r; }
+        for (n, why) in &p.left { wrong(&tr!("已跳过 {n}：{}", "left out {n}: {}", failed(why))); }
+        r?;
+        p.left.first().map_or(Ok(()), |(_, why)| Err(Over(code(why))))
+    }
+    /// What VAUR has found to be unsafe and nobody has allowed.
+    fn refused<'p>(&self, p: &'p Plan) -> Vec<&'p simaur::Part> { p.aur.iter().filter(|a| matches!(a.recipe.verdict, Verdict::Unsafe { .. }) && !self.a.unsafe_too.iter().any(|n| *n == a.recipe.base || a.packages.iter().any(|q| q.0 == *n))).collect() }
     /// Another program gets to know what went wrong the same way as all else.
     fn for_json<T>(&self, f: impl FnOnce(&Self) -> Result<T, Fail>) -> Result<T, Over> { f(self).map_err(|e| { if self.a.json { put(&(words::json(&e).write() + "\n")); } e.into() }) }
     fn shut_in(&self) -> Result<(), Fail> { if self.a.sandbox && !self.o.sandbox { Err(Fail::Sandbox) } else { Ok(()) } }
@@ -123,6 +144,7 @@ impl Run {
     }
     fn warn_about(&self, p: &Plan) {
         if !p.aur.is_empty() && !p.sandbox { warn(&tr!("沙盒不可用，AUR 软件包将在沙盒外构建。", "no sandbox available. AUR packages are built outside of one.")); }
+        if !p.unchecked.is_empty() { warn(&words::unchecked(p)); }
         let none: Vec<&str> = p.aur.iter().filter(|a| a.recipe.verdict == Verdict::Unknown).map(|a| a.packages[0].0.as_str()).collect();
         if !none.is_empty() { warn(&tr!("未能取得 VAUR 对以下软件包的判定：{}", "couldn't get VAUR's rating of: {}", none.join(" "))); }
     }
@@ -130,7 +152,7 @@ impl Run {
     fn install(&mut self, p: &Plan) -> Result<(), Over> {
         put(&words::plan(p, colour()));
         self.warn_about(p);
-        let bad: Vec<&str> = p.aur.iter().filter(|a| matches!(a.recipe.verdict, Verdict::Unsafe { .. }) && !self.a.unsafe_too.iter().any(|n| *n == a.recipe.base || a.packages.iter().any(|q| q.0 == *n))).map(|a| a.packages[0].0.as_str()).collect();
+        let bad: Vec<&str> = self.refused(p).iter().map(|a| a.packages[0].0.as_str()).collect();
         if !bad.is_empty() { wrong(&tr!("以下软件包被 VAUR 判定为不安全，未安装：{}。如果仍要安装，请使用 --unsafe 指定。", "not installed, as VAUR rated these unsafe: {}. Name them with --unsafe to install them anyway.", bad.join(" "))); return Err(Over(UNSAFE)); }
         if !self.a.yes { ask()?; }
         let mut root = Root::start(&mut self.as_root()?)?;

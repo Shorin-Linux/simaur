@@ -57,6 +57,8 @@ root.end();
 - `Plan`：`names`（请求的名称）、`current`（已安装且无需更新）、`repository`（软件库中的软件包）、`aur`（按构建顺序排列的构建文件和软件包）、`remove`（因冲突而移除）。每个软件包都标明用途：`Asked`（请求安装）、`Needed`（运行时依赖）、`Build`（仅用于构建）。
 - `Plan::save`、`Plan::load`：把计划和构建文件写入目录，以及重新读取。`Plan::id` 是全部内容的校验值，任何一个字节不同，校验值就不同。
 - `Action`：一次 pacman 安装，包含软件包和安装原因、允许安装的全部内容、允许移除的软件包。必须同时安装的软件包在同一个 `Action` 中，例如互相依赖或者以精确版本互相绑定的软件包。自带 root 程序的调用者可以自己执行它，不使用 `Root`。
+- `Options::partial`：无法安装的软件包和需要它的软件包放入 `Plan::left`，其余的照常制定计划。更新时始终如此。
+- `Plan::without`：去掉计划中的某些软件包、需要它们的软件包和不再需要的依赖，例如你审查之后拒绝的软件包。它不连接网络，其余的构建文件保持不变。
 - `updates`：已安装的 AUR 软件包中有新版本的部分，包括 `-git` 软件包。
 - `Fail`：出错的原因，例如 `Missing`、`Conflict`、`Outdated`、`Offline`、`Build`。
 
@@ -86,6 +88,7 @@ simaur update                     更新 AUR 软件包
 | 选项 | 作用 |
 |---|---|
 | `--asdeps` | 指定的软件包标记为依赖 |
+| `-k, --keep-going` | 跳过无法安装的软件包，继续处理其他软件包 |
 | `-y, --yes` | 不询问 |
 | `-q, --quiet` | pacman 和 makepkg 的输出写入日志 |
 | `--json` | 以 JSON 输出（`plan`、`fetch`、`updates`） |

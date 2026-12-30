@@ -9,6 +9,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::check::{is_name, is_version};
@@ -117,20 +118,48 @@ impl Both {
         Both { aur, vaur, verdict, failed }
     }
     /// The one to take, if it's what's needed. What VAUR has may be too old for that.
-    fn pick(self, need: &str) -> Option<Found> { self.vaur.filter(|f| f.serves(need)).or_else(|| self.aur.filter(|f| f.serves(need)).map(|f| Found { verdict: self.verdict, ..f })) }
+    fn pick(&self, need: &str) -> Option<Found> { let fits = |f: &&Found| f.serves(need); self.vaur.as_ref().filter(fits).cloned().or_else(|| self.aur.as_ref().filter(fits).map(|f| Found { verdict: self.verdict.clone(), ..f.clone() })) }
 }
-/// Who asks, and where.
-pub struct Ask<'a> { pub o: &'a Options, pub room: &'a Room, pub stop: &'a AtomicBool }
-impl Ask<'_> {
+/// What has been found out so far: what there is by a name, who provides something, the recipes, by their bases, and whether the projects of installed ones have changed.
+#[derive(Default)]
+pub struct Known { pub moved: HashMap<String, bool>, names: HashMap<String, Both>, provide: HashMap<String, Vec<String>>, recipes: HashMap<String, Result<Recipe, Fail>> }
+/// Who asks, and where. Nothing is asked for twice.
+pub struct Ask<'a> { pub o: &'a Options, pub room: &'a Room, pub stop: &'a AtomicBool, known: Mutex<Known>, /** Nobody is asked, and there's no more than what's known. */ alone: bool }
+impl<'a> Ask<'a> {
+    pub fn new(o: &'a Options, room: &'a Room, stop: &'a AtomicBool) -> Self { Ask { o, room, stop, known: Mutex::default(), alone: false } }
+    /// With only these recipes.
+    pub fn alone<'r>(o: &'a Options, room: &'a Room, stop: &'a AtomicBool, v: impl Iterator<Item = &'r Recipe>) -> Self {
+        let mut k = Known::default();
+        for r in v {
+            for n in r.info.packages() { k.names.insert(n.into(), Both { aur: Some(Found { name: n.into(), base: r.base.clone(), version: r.info.version.clone(), provides: r.info.of(n, "provides"), votes: 0, verdict: r.verdict.clone(), commit: None }), vaur: None, verdict: r.verdict.clone(), failed: false }); }
+            k.recipes.insert(r.base.clone(), Ok(r.clone()));
+        }
+        Ask { o, room, stop, known: Mutex::new(k), alone: true }
+    }
+    pub fn known(&self) -> MutexGuard<'_, Known> { self.known.lock().unwrap_or_else(|e| e.into_inner()) }
     fn is_stopped(&self) -> bool { self.stop.load(Relaxed) }
     fn missed(&self, m: Miss, who: &str) -> Fail { if self.is_stopped() { Fail::Stopped } else if m == Miss::Down { Fail::Offline } else { Fail::Server(who.trim_start_matches("https://").into()) } }
     /// Those of these packages that there are, each by the state to take. `need` is what each has to be, which is its name at least.
     pub fn look(&self, needs: &[(String, String)]) -> Result<HashMap<String, Found>, Fail> {
-        let v: Vec<&(String, String)> = needs.iter().filter(|n| is_name(&n.0)).collect();
-        let urls: Vec<String> = v.chunks(NAMES).map(|c| format!("{AUR}/rpc/v5/info?{}", c.iter().map(|n| format!("arg[]={}", escape(&n.0))).collect::<Vec<_>>().join("&"))).collect();
+        let new: Vec<&str> = { let k = self.known(); needs.iter().map(|n| n.0.as_str()).filter(|n| !self.alone && is_name(n) && !k.names.contains_key(*n)).collect() };
+        let miss = self.ask(&new);
+        let (k, mut out) = (self.known(), HashMap::new());
+        for (name, need) in needs {
+            match k.names.get(name).and_then(|b| b.pick(need)) {
+                Some(f) => { out.insert(name.clone(), f); }
+                // Without the AUR it can't be told whether there's one.
+                None => if let Some(m) = miss && new.contains(&name.as_str()) { return Err(self.missed(m, AUR)); }
+            }
+        }
+        Ok(out)
+    }
+    /// Asks both about these. What went wrong with the AUR comes back.
+    fn ask(&self, v: &[&str]) -> Option<Miss> {
+        if v.is_empty() { return None; }
+        let urls: Vec<String> = v.chunks(NAMES).map(|c| format!("{AUR}/rpc/v5/info?{}", c.iter().map(|n| format!("arg[]={}", escape(n))).collect::<Vec<_>>().join("&"))).collect();
         let (off, p) = (AtomicBool::new(false), &self.o.patience);
         let (aur, vaur) = std::thread::scope(|s| {
-            let vaur = (self.o.vaur && p.asks()).then(|| s.spawn(|| web::get(&v.iter().map(|n| format!("{VAUR}/api/packages/{}", escape(&n.0))).collect::<Vec<_>>(), self.room, &off)));
+            let vaur = (self.o.vaur && p.asks()).then(|| s.spawn(|| web::get(&v.iter().map(|n| format!("{VAUR}/api/packages/{}", escape(n))).collect::<Vec<_>>(), self.room, &off)));
             let begun = Instant::now();
             let aur = web::get(&urls, self.room, self.stop);
             // If the AUR hasn't been reached for so long, VAUR has had its time as well.
@@ -138,35 +167,31 @@ impl Ask<'_> {
             (aur, vaur.and_then(|t| p.until(t, &off, &|| late || self.is_stopped())).unwrap_or_default())
         });
         let read = |b: &Vec<u8>| Json::read(&String::from_utf8_lossy(b)).ok_or(Miss::Server);
-        let mut theirs: HashMap<String, Found> = HashMap::new();
-        let mut miss = None;
+        let (mut theirs, mut miss): (HashMap<String, Found>, _) = (HashMap::new(), None);
         for a in &aur {
             match a.as_ref().map_err(|m| *m).and_then(read).and_then(|j| if j.get("results").is_none() || j.text("type") == Some("error") { Err(Miss::Server) } else { Ok(j) }) {
                 Ok(j) => theirs.extend(j.list("results").iter().filter_map(|r| Found::read(r, Verdict::Unknown, None)).map(|f| (f.name.clone(), f))),
                 Err(m) => miss = Some(m),
             }
         }
-        let mut out = HashMap::new();
-        for (n, (name, need)) in v.into_iter().enumerate() {
-            let said = vaur.get(n).map(|a| a.as_ref().map_err(|m| *m).and_then(read));
-            let b = Both::of(name, theirs.remove(name), said);
+        let mut k = self.known();
+        for (n, name) in v.iter().enumerate() {
+            let b = Both::of(name, theirs.remove(*name), vaur.get(n).map(|a| a.as_ref().map_err(|m| *m).and_then(read)));
             if b.failed { p.no_answer(); }
-            match b.pick(need) {
-                Some(f) => { out.insert(name.clone(), f); }
-                // Without the AUR it can't be told whether there's one.
-                None => if let Some(m) = miss { return Err(self.missed(m, AUR)); }
-            }
+            if miss.is_none() || b.vaur.is_some() { k.names.insert((*name).into(), b); }
         }
-        Ok(out)
+        miss
     }
     /// The one called like what's needed, or else the one with the most votes that provides it.
     pub fn find(&self, deps: &[String]) -> Result<Vec<Option<Found>>, Fail> {
         let by = self.look(&deps.iter().map(|d| (wish(d).0.to_owned(), d.clone())).collect::<Vec<_>>())?;
-        let mut out: Vec<Option<Found>> = deps.iter().map(|d| by.get(wish(d).0).filter(|f| f.serves(d)).cloned()).collect();
+        let mut out: Vec<Option<Found>> = deps.iter().map(|d| by.get(wish(d).0).cloned()).collect();
         let rest: Vec<usize> = (0..deps.len()).filter(|n| out[*n].is_none()).collect();
-        let answers = web::get(&rest.iter().map(|n| format!("{AUR}/rpc/v5/search/{}?by=provides", escape(wish(&deps[*n]).0))).collect::<Vec<_>>(), self.room, self.stop);
-        for (n, a) in rest.into_iter().zip(answers) {
-            let names = providers(&a.map_err(|m| self.missed(m, AUR))?);
+        let new: Vec<&str> = { let k = self.known(); rest.iter().map(|n| wish(&deps[*n]).0).filter(|n| !self.alone && !k.provide.contains_key(*n)).collect() };
+        let answers = web::get(&new.iter().map(|n| format!("{AUR}/rpc/v5/search/{}?by=provides", escape(n))).collect::<Vec<_>>(), self.room, self.stop);
+        for (n, a) in new.into_iter().zip(answers) { let v = providers(&a.map_err(|m| self.missed(m, AUR))?); self.known().provide.insert(n.into(), v); }
+        for n in rest {
+            let names = { let k = self.known(); if self.alone { let mut v: Vec<String> = k.names.keys().cloned().collect(); v.sort(); v } else { k.provide.get(wish(&deps[n]).0).cloned().unwrap_or_default() } };
             let mut found = self.look(&names.iter().map(|p| (p.clone(), deps[n].clone())).collect::<Vec<_>>())?;
             out[n] = names.iter().find_map(|p| found.remove(p));
         }
@@ -174,7 +199,14 @@ impl Ask<'_> {
     }
 
     /// Fetches the recipes of all these, several at once.
-    pub fn fetch(&self, v: &[Found]) -> Result<Vec<Recipe>, Fail> { each(v, &|f| self.one(f)) }
+    pub fn fetch(&self, v: &[Found]) -> Vec<Result<Recipe, Fail>> {
+        each(v, &|f| {
+            if let Some(r) = self.known().recipes.get(&f.base) { return r.clone(); }
+            let r = self.one(f);
+            self.known().recipes.insert(f.base.clone(), r.clone());
+            r
+        })
+    }
     /// From VAUR if it has found it harmless and hands it out in time. Otherwise it's the AUR's, about which nothing is known then.
     fn one(&self, f: &Found) -> Result<Recipe, Fail> {
         if f.commit.is_none() { return self.take(f, self.stop); }

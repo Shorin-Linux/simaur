@@ -23,7 +23,20 @@ simaur 先显示安装计划，然后询问一次。确认之后，它依次安�
 
 名称也可以是软件包组，例如 `xorg-apps`。如果没有同名的软件包，但是软件库中有软件包提供这个名称，simaur 就安装提供它的软件包。
 
-只要有一个名称不存在，simaur 就不进行任何安装。
+## 无法安装的软件包
+
+同时安装多个软件包时，如果其中一个无法安装，结果取决于原因：
+
+- 构建之前就能发现的问题，包括软件包不存在、找不到依赖、与其他软件包冲突、构建文件无效、不支持当前的处理器架构，以及 VAUR 判定为不安全。这时 simaur 不进行任何安装。
+- 某个 AUR 软件包构建失败，或者构建之后无法安装。这时 simaur 继续安装其他软件包，最后列出未安装的软件包。
+
+如果你希望第一种情况下也继续安装，请使用 `--keep-going`。simaur 会跳过有问题的软件包和需要它的软件包，安装其余的软件包，最后列出跳过的软件包和原因：
+
+```bash
+simaur install --keep-going fastfetch downgrade no-such-package
+```
+
+无论是否使用 `--keep-going`，只要有软件包未安装，退出代码就不是 0，它表示第一个失败的原因。`plan` 和 `fetch` 不进行安装，因此使用 `--keep-going` 时，只要还有可以安装的软件包，它们的退出代码就是 0。
 
 ## 在脚本中使用
 
@@ -34,8 +47,6 @@ simaur install --yes fastfetch downgrade caffeine-ng
 ```
 
 使用 `--quiet` 可以把 pacman 和 makepkg 的输出写入日志，只显示 simaur 自己的消息。日志保存在缓存目录的 `log` 中，simaur 只保留最近 10 份。
-
-如果某个 AUR 软件包构建失败，simaur 会继续安装其他软件包，最后列出未安装的软件包，并以对应的退出代码结束。
 
 ## 审查构建文件
 
@@ -67,7 +78,7 @@ simaur updates
 simaur update
 ```
 
-`simaur updates` 只列出可更新的软件包，`simaur update` 更新它们。两者都会检查 `-git` 软件包的上游是否有新的提交。`pacman.conf` 中 `IgnorePkg` 列出的软件包不会更新。
+`simaur updates` 只列出可更新的软件包，`simaur update` 更新它们。如果某个软件包无法更新，例如找不到新版本需要的依赖，simaur 会跳过它，更新其他软件包，最后列出跳过的软件包和原因。两者都会检查 `-git` 软件包的上游是否有新的提交。`pacman.conf` 中 `IgnorePkg` 列出的软件包不会更新。
 
 软件库中的软件包请使用 `pacman -Syu` 更新。请先更新软件库中的软件包，再运行 `simaur update`，因为新版本的 AUR 软件包是用已安装的库构建的。
 
@@ -110,6 +121,7 @@ simaur install --yes --user shorin downgrade
 | `-y`, `--yes` | `install`、`update` | 不询问，直接安装 |
 | `-q`, `--quiet` | `install`、`update` | 将 pacman 和 makepkg 的输出写入日志 |
 | `--asdeps` | `install`、`plan`、`fetch` | 将指定的软件包标记为依赖，已安装的软件包保留原来的标记 |
+| `-k`, `--keep-going` | `install`、`plan`、`fetch` | 跳过无法安装的软件包，继续处理其他软件包。`update` 始终如此 |
 | `--unsafe 软件包` | `install`、`update` | 允许安装 VAUR 判定为不安全的软件包，可多次使用 |
 | `--sandbox` | `install`、`update`、`plan`、`fetch` | 沙盒不可用时停止 |
 | `--sudo 程序` | `install`、`update` | 用于取得 root 权限的程序，默认为 `sudo` |
@@ -130,13 +142,14 @@ simaur install --yes --user shorin downgrade
 | 5 | 软件包被 VAUR 判定为不安全，并且没有使用 `--unsafe` 指定 |
 | 6 | 找不到依赖，或者与其他软件包冲突 |
 | 7 | 网络错误 |
-| 8 | 有软件包构建失败，其他软件包已安装 |
+| 8 | 有软件包构建失败，可以安装的其他软件包已安装 |
 | 9 | 未取得 root 权限 |
 | 10 | pacman 的数据库已被锁定，并且没有正在运行的 pacman |
 | 11 | 磁盘空间不足 |
 | 12 | 内容与计划不符，例如 `--from` 的目录有改动 |
 | 13 | 需要先更新系统，或者 pacman 还没有下载软件库的数据库 |
 | 14 | 使用了 `--sandbox`，但是沙盒不可用 |
+| 15 | 构建文件无效 |
 | 130 | 已取消 |
 
 如果有多个软件包安装失败，退出代码表示第一个失败的原因。

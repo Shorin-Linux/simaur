@@ -21,20 +21,11 @@ pub(crate) use tr;
 /// How the command ends, in numbers that stay the same.
 pub fn code(f: &Fail) -> u8 {
     match f {
-        Fail::Missing(_) => 4, Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks(_) | Fail::Files => 6, Fail::Offline | Fail::Server(_) => 7, Fail::Recipe(_) | Fail::Build { .. } => 8,
-        Fail::Root => 9, Fail::Locked => 10, Fail::Space => 11, Fail::Changed => 12, Fail::Outdated(_) => 13, Fail::Sandbox => 14, Fail::Stopped => 130, Fail::Lost | Fail::Other(_) => 1,
+        Fail::Missing(_) => 4, Fail::Unsafe(_) => 5, Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks(_) | Fail::Files => 6, Fail::Offline | Fail::Server(_) => 7, Fail::Build { .. } => 8,
+        Fail::Root => 9, Fail::Locked => 10, Fail::Space => 11, Fail::Changed => 12, Fail::Outdated(_) => 13, Fail::Sandbox => 14, Fail::Recipe(_) => 15, Fail::Stopped => 130, Fail::Lost | Fail::Other(_) => 1,
     }
 }
-/// A name for other programs, and what it's about.
-fn kind(f: &Fail) -> (&'static str, Vec<&str>) {
-    fn all(v: &[String]) -> Vec<&str> { v.iter().map(String::as_str).collect() }
-    match f {
-        Fail::Missing(v) => ("missing", all(v)), Fail::Needs { what, by } => ("needs", vec![what, by]), Fail::Cycle(v) => ("cycle", all(v)), Fail::Arch(n) => ("arch", vec![n]), Fail::Conflict(a, b) => ("conflict", vec![a, b]),
-        Fail::Breaks(v) => ("breaks", all(v)), Fail::Outdated(v) => ("outdated", all(v)), Fail::Recipe(b) => ("recipe", vec![b]), Fail::Offline => ("offline", vec![]), Fail::Server(s) => ("server", vec![s]), Fail::Build { base, .. } => ("build", vec![base]),
-        Fail::Sandbox => ("sandbox", vec![]), Fail::Changed => ("changed", vec![]), Fail::Files => ("files", vec![]), Fail::Root => ("root", vec![]), Fail::Lost => ("lost", vec![]), Fail::Locked => ("locked", vec![]), Fail::Space => ("space", vec![]), Fail::Stopped => ("stopped", vec![]), Fail::Other(s) => ("other", vec![s]),
-    }
-}
-pub fn json(f: &Fail) -> Json { let (k, v) = kind(f); [("format", 1u64.into()), ("error", [("kind", k.into()), ("names", v.into_iter().map(Json::from).collect::<Vec<_>>().into())].into())].into() }
+pub fn json(f: &Fail) -> Json { [("format", 1u64.into()), ("error", f.json())].into() }
 
 pub fn failed(f: &Fail) -> String {
     let all = |v: &[String]| v.join(" ");
@@ -56,6 +47,7 @@ pub fn failed(f: &Fail) -> String {
             Why::Package => tr!("{base} 生成的软件包无效。", "the package built from {base} is invalid."), Why::Needs(n) => tr!("未构建 {base}，因为它的依赖 {n} 构建失败。", "didn't build {base}, as its dependency {n} failed to build."), Why::Failed => tr!("构建 {base} 失败。", "failed to build {base}."),
         },
         Fail::Sandbox => tr!("沙盒不可用，请安装 bubblewrap，并确认系统允许普通用户使用命名空间。", "no sandbox available. Install bubblewrap, and make sure that users may create namespaces."),
+        Fail::Unsafe(v) => tr!("{} 被 VAUR 判定为不安全。", "{} was rated unsafe by VAUR.", all(v)),
         Fail::Changed => tr!("内容与计划不符，已停止。", "something differs from the plan. Stopped."),
         Fail::Files => tr!("软件包中的文件已存在于系统中，无法安装。", "files of the package exist in the system already. It can't be installed."),
         Fail::Root => tr!("未取得 root 权限。", "couldn't get root privileges."),
@@ -79,6 +71,7 @@ fn why(v: &Verdict) -> Option<&str> { if let Verdict::Unsafe { why, .. } = v { S
 pub fn title(s: &str, colour: bool) -> String { if colour { format!("\x1b[1;36m=== {s} ===\x1b[0m") } else { format!("=== {s} ===") } }
 pub fn names(v: &[Item]) -> String { v.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ") }
 pub fn current(v: &[Item]) -> String { tr!("已安装，无需更新：{}", "installed and up to date: {}", names(v)) }
+pub fn unchecked(p: &Plan) -> String { tr!("无法连接 AUR，未检查以下软件包是否有新版本：{}", "couldn't reach the AUR, so these weren't checked for newer versions: {}", p.unchecked.join(" ")) }
 /// The whole plan, as lines.
 pub fn plan(p: &Plan, colour: bool) -> String {
     use simaur::For;
@@ -100,6 +93,7 @@ pub fn plan(p: &Plan, colour: bool) -> String {
     for g in &p.remove { s += &tr!("移除：{}-{}（与 {} 冲突）\n", "Removed: {}-{} (in conflict with {})\n", g.name, g.version, g.by); }
     if p.download() > 0 { s += &tr!("下载大小：{}\n", "Download size: {}\n", size(p.download())); }
     if !p.current.is_empty() { s += &tr!("已安装，无需更新：{}\n", "Installed and up to date: {}\n", names(&p.current)); }
+    for (n, why) in &p.left { s += &tr!("跳过：{n}（{}）\n", "Left out: {n} ({})\n", failed(why).trim_end_matches(['。', '.'])); }
     if !p.mark.is_empty() { s += &tr!("标记为单独指定安装：{}\n", "Marked as explicitly installed: {}\n", names(&p.mark)); }
     s
 }

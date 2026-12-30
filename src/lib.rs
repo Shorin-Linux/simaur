@@ -43,11 +43,12 @@ pub struct Options {
     /** Recipes come from VAUR where that has found them harmless, and what it says about the others is told. Otherwise they all come from the AUR. */ pub vaur: bool,
     /** Builds are shut in. */ pub sandbox: bool,
     /** What was asked for is installed for others, as if it were a dependency. What's there already stays what it was. */ pub asdeps: bool,
+    /** What can't be installed is left out, and the rest is planned without it. */ pub partial: bool,
     pub(crate) patience: Patience,
 }
 impl Options {
     /// Shut in if that's possible here.
-    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, vaur: true, sandbox, asdeps: false, patience: Patience::default() } }
+    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, vaur: true, sandbox, asdeps: false, partial: false, patience: Patience::default() } }
 }
 
 /// Why something can't be done, or wasn't.
@@ -65,6 +66,7 @@ pub enum Fail {
     /** This server answers, but with nothing of use. */ Server(String),
     /** It couldn't be built. */ Build { base: String, why: Why },
     /** What it was built from needs that sandbox, which there isn't here. */ Sandbox,
+    /** VAUR has found these to be unsafe, and the caller won't have them. This never comes from here. */ Unsafe(Vec<String>),
     /** It isn't any more what it was when it was planned. */ Changed,
     /** Files that belong to something else are in the way. */ Files,
     /** The user didn't become root. */ Root,
@@ -72,17 +74,27 @@ pub enum Fail {
     /** Somebody else is installing something, or was cut off while they did. */ Locked,
     Space, Stopped, Other(String),
 }
+impl Fail {
+    /// A name for other programs, and what it's about.
+    pub fn kind(&self) -> (&'static str, Vec<&str>) {
+        fn all(v: &[String]) -> Vec<&str> { v.iter().map(String::as_str).collect() }
+        match self {
+            Fail::Missing(v) => ("missing", all(v)), Fail::Needs { what, by } => ("needs", vec![what, by]), Fail::Cycle(v) => ("cycle", all(v)), Fail::Arch(n) => ("arch", vec![n]), Fail::Conflict(a, b) => ("conflict", vec![a, b]),
+            Fail::Breaks(v) => ("breaks", all(v)), Fail::Outdated(v) => ("outdated", all(v)), Fail::Recipe(b) => ("recipe", vec![b]), Fail::Offline => ("offline", vec![]), Fail::Server(s) => ("server", vec![s]), Fail::Build { base, .. } => ("build", vec![base]),
+            Fail::Sandbox => ("sandbox", vec![]), Fail::Unsafe(v) => ("unsafe", all(v)), Fail::Changed => ("changed", vec![]), Fail::Files => ("files", vec![]), Fail::Root => ("root", vec![]), Fail::Lost => ("lost", vec![]), Fail::Locked => ("locked", vec![]), Fail::Space => ("space", vec![]), Fail::Stopped => ("stopped", vec![]), Fail::Other(s) => ("other", vec![s]),
+        }
+    }
+    pub fn json(&self) -> Json { let (k, v) = self.kind(); [("kind", k.into()), ("names", v.into_iter().map(Json::from).collect::<Vec<_>>().into())].into() }
+}
 impl From<std::io::Error> for Fail {
     fn from(e: std::io::Error) -> Self { if matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT)) { Fail::Space } else { Fail::Other(e.to_string()) } }
 }
 
 /// Works out all it takes to install these packages, from pacman's repositories or the AUR, and fetches their recipes.
-pub fn plan(names: &[String], o: &Options, stop: &AtomicBool) -> Result<Plan, Fail> { plan::make(names, &[], o, stop) }
+pub fn plan(names: &[String], o: &Options, stop: &AtomicBool) -> Result<Plan, Fail> { plan::make(names, false, o, stop) }
 
 /// How many are asked for at once.
 const ONCE: usize = 8;
-fn each<A: Sync, B: Send>(v: &[A], f: &(dyn Fn(&A) -> Result<B, Fail> + Sync)) -> Result<Vec<B>, Fail> {
-    let mut out = vec![];
-    for c in v.chunks(ONCE) { out.extend(std::thread::scope(|s| c.iter().map(|a| s.spawn(|| f(a))).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap_or(Err(Fail::Stopped))).collect::<Result<Vec<_>, _>>())?); }
-    Ok(out)
+fn each<A: Sync, B: Send>(v: &[A], f: &(dyn Fn(&A) -> B + Sync)) -> Vec<B> {
+    v.chunks(ONCE).flat_map(|c| std::thread::scope(|s| c.iter().map(|a| s.spawn(|| f(a))).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect::<Vec<_>>())).collect()
 }

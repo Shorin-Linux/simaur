@@ -33,20 +33,20 @@ pub fn updates(o: &Options, stop: &AtomicBool) -> Result<Updates, Fail> {
     let (all, foreign, held) = (pacman::locals(), pacman::foreign(), pacman::setting("IgnorePkg"));
     // Debugging symbols come with what they're for.
     let own: Vec<&Local> = all.iter().filter(|l| foreign.contains(&l.name) && !(l.name.ends_with("-debug") && all.iter().any(|a| l.name.strip_suffix("-debug") == Some(&a.name)))).collect();
-    let ask = Ask { o, room: &room, stop };
+    let ask = Ask::new(o, &room, stop);
     let found = ask.look(&own.iter().map(|l| (l.name.clone(), l.name.clone())).collect::<Vec<_>>())?;
     let mut u = Updates::default();
     let mut same = vec![];
     let put = |u: &mut Updates, l: &Local, f: &Found, moving| u.list.push(Update { name: l.name.clone(), old: l.version.clone(), new: f.version.clone(), moving, verdict: f.verdict.clone(), ignored: pacman::is_ignored(&held, &l.name) });
     for l in own { match found.get(&l.name) { Some(f) if is_behind(&l.version, &f.version) => put(&mut u, l, f, l.name.ends_with(GIT)), Some(f) => same.push((l, f.clone())), None => u.missing.push(l.name.clone()) } }
-    for ((l, f), new) in same.iter().zip(moved(&same, &ask)?) { if new { put(&mut u, l, f, true); } }
+    for ((l, f), new) in same.iter().zip(moved(&same, &ask)) { if new { put(&mut u, l, f, true); } }
     u.list.sort_by(|a, b| a.name.cmp(&b.name));
     u.missing.sort();
     Ok(u)
 }
 impl Updates {
-    /// Works out all it takes to update these of them.
-    pub fn plan(&self, names: &[String], o: &Options, stop: &AtomicBool) -> Result<Plan, Fail> { make(names, names, o, stop) }
+    /// Works out all it takes to update these of them. Those that can't be are left out.
+    pub fn plan(&self, names: &[String], o: &Options, stop: &AtomicBool) -> Result<Plan, Fail> { make(names, true, o, stop) }
     pub fn json(&self) -> Json {
         [("format", 1u64.into()), ("updates", self.list.iter().map(|u| {
             let (verdict, danger, why) = match &u.verdict { Verdict::Safe => ("safe", 0, ""), Verdict::Unsafe { danger, why } => ("unsafe", *danger, why.as_str()), Verdict::New => ("new", 0, ""), Verdict::Unknown => ("unknown", 0, "") };
@@ -56,14 +56,14 @@ impl Updates {
 }
 
 /// Whether the project each is made from has changed since. What can't be asked for is taken for the same.
-pub fn moved(v: &[(&Local, Found)], ask: &Ask) -> Result<Vec<bool>, Fail> {
-    let at: Vec<usize> = (0..v.len()).filter(|n| v[*n].0.name.ends_with(GIT)).collect();
+pub fn moved(v: &[(&Local, Found)], ask: &Ask) -> Vec<bool> {
+    let at: Vec<usize> = { let k = ask.known(); (0..v.len()).filter(|n| v[*n].0.name.ends_with(GIT) && !k.moved.contains_key(&v[*n].0.name)).collect() };
     let infos = web::get(&at.iter().map(|n| format!("{AUR}/cgit/aur.git/plain/.SRCINFO?h={}", escape(&v[*n].1.base))).collect::<Vec<_>>(), ask.room, ask.stop);
     let all: Vec<(&Local, Vec<(String, String)>)> = at.iter().zip(infos).map(|(n, i)| (v[*n].0, i.ok().and_then(|b| Info::read(&String::from_utf8_lossy(&b))).map_or(vec![], |i| i.moving()))).collect();
-    let new = each(&all, &|(l, v)| Ok(is_new(l, v, ask).unwrap_or(false)))?;
-    let mut out = vec![false; v.len()];
-    for (n, new) in at.into_iter().zip(new) { out[n] = new; }
-    Ok(out)
+    let new = each(&all, &|(l, v)| is_new(l, v, ask).unwrap_or(false));
+    let mut k = ask.known();
+    for (n, new) in at.into_iter().zip(new) { k.moved.insert(v[n].0.name.clone(), new); }
+    v.iter().map(|(l, _)| k.moved.get(&l.name) == Some(&true)).collect()
 }
 fn is_new(l: &Local, v: &[(String, String)], ask: &Ask) -> Option<bool> {
     // It has several of them, or none is in the version: then it's by when the last change was made.

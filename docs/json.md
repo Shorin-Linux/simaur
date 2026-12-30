@@ -37,7 +37,9 @@
       "files": [{ "path": "PKGBUILD", "size": 1542, "runs": false }]
     }
   ],
-  "remove": [{ "name": "caffeine", "version": "2.9-1", "by": "caffeine-ng" }]
+  "remove": [{ "name": "caffeine", "version": "2.9-1", "by": "caffeine-ng" }],
+  "left": [{ "name": "no-such-package", "error": { "kind": "missing", "names": ["no-such-package"] } }],
+  "unchecked": []
 }
 ```
 
@@ -46,13 +48,15 @@
 | `id` | 安装计划和全部构建文件的校验值，可以传给 `simaur install --from 目录 --id` |
 | `download` | 需要从软件库下载的字节数 |
 | `sandbox` | 是否在沙盒中构建 |
-| `names` | 请求安装的名称 |
 | `asdeps` | 请求安装的软件包是否标记为依赖。更新时也是 `true`，已安装的软件包保留原来的标记 |
+| `names` | 请求安装的名称，不包含跳过的软件包 |
 | `current` | 其中已安装并且无需更新的软件包 |
 | `mark` | `current` 中目前标记为依赖、将要标记为单独指定安装的软件包 |
 | `repository` | 要从软件库安装的软件包，`size` 是需要下载的字节数 |
 | `aur` | 要从 AUR 安装的软件包，按构建顺序排列，每一项是一个软件包基础 |
 | `remove` | 因为与 `by` 冲突而要移除的已安装软件包 |
+| `left` | 使用 `--keep-going` 时跳过的软件包，`error` 的格式见[错误](#错误) |
+| `unchecked` | `current` 中由于无法连接 AUR 而未检查是否有新版本的软件包 |
 
 `for` 表示软件包的用途：
 
@@ -104,7 +108,7 @@
 | `conflict` | 互相冲突的两个软件包 | 6 |
 | `breaks` | 安装后依赖会被破坏的已安装软件包 | 6 |
 | `outdated` | 需要先更新的软件包，可能为空 | 13 |
-| `recipe` | 构建文件无效的软件包基础 | 8 |
+| `recipe` | 构建文件无效的软件包基础 | 15 |
 | `offline` | 空 | 7 |
 | `server` | 没有返回有效内容的服务器 | 7 |
 | `sandbox` | 空 | 14 |
