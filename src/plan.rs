@@ -300,8 +300,12 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     // What a new one needs is there, but goes for another one, or for a newer one of itself.
     let is_lost = |d: &str| !new.iter().any(|n| n.serves(d)) && l.iter().any(|l| l.serves(d)) && !l.iter().any(|l| l.serves(d) && !new.iter().any(|n| n.name == l.name) && !gone.iter().any(|g| g.0.name == l.name));
     if let Some((n, d)) = new.iter().flat_map(|n| n.depends.iter().map(move |d| (n, d))).find(|x| is_lost(x.1)) { return Err(blame(Fail::Needs { what: clean(d), by: n.name.clone() }, &[&n.name])); }
-    let tools: Vec<String> = p.aur.iter().flat_map(|a| a.recipe.info.needs(&a.names())).filter(|d| is_lost(d)).collect();
-    if let Some((l, by)) = gone.iter().find(|g| tools.iter().any(|d| g.0.serves(d))) { return Err(blame(Fail::Conflict(by.clone(), l.name.clone()), &[by])); }
+    // The same goes for what it's built with, unless that only goes once it's built.
+    let earlier = |n: &Local, i: usize| !p.aur[i..].iter().any(|a| a.packages.iter().any(|q| q.0 == n.name));
+    for (i, a) in p.aur.iter().enumerate() {
+        let tools: Vec<String> = a.recipe.info.needs(&a.names()).into_iter().filter(|d| is_lost(d)).collect();
+        if let Some((l, n)) = gone.iter().filter(|g| tools.iter().any(|d| g.0.serves(d))).find_map(|(l, _)| Some((l, new.iter().find(|n| earlier(n, i) && is_against(n, l))?))) { return Err(blame(Fail::Conflict(n.name.clone(), l.name.clone()), &[&n.name])); }
+    }
     // One that was asked for as well doesn't go for another.
     if let Some((l, by)) = gone.iter().find(|g| p.current.iter().any(|c| c.name == g.0.name)) { return Err(blame(Fail::Conflict(by.clone(), l.name.clone()), &[by])); }
     let broken = pacman::broken(&new, &gone.iter().map(|g| g.0.clone()).collect::<Vec<_>>(), &l);

@@ -22,6 +22,10 @@ aur <<'P'
 add('z-thing', p('z-thing', more='depends=(o-thing)')); add('z-made', p('z-made', more='makedepends=(o-thing)'))
 P
 NOT="o-is z-thing" HAS=o-was SAYS="o-thing" t "somebody needs what would go" 6 $I o-is z-thing; NOT="o-is z-made" HAS=o-was SAYS="conflict" t "somebody is built with it" 6 $I o-is z-made; drop o-was
+aur <<'P'
+add('z-first', p('z-first')); add('z-next', p('z-next', more='makedepends=(z-first)\nconflicts=(z-first)'))
+P
+$I z-first > /dev/null 2>&1; HAS=z-next NOT=z-first t "it's built with what it takes the place of" 0 $I --replace z-next; drop z-next
 echo "--- those that can't be"
 own o-ga 1-1 0 '' 'group = o-grp'; own o-gb 1-1 0 '' 'group = o-grp' 'conflict = o-ga'; own o-bad 1-1 0 '' 'depend = nobody-has-this'; own o-x 1-1 0 '' 'conflict = o-y'; own o-y 1-1 0
 aur <<'P'

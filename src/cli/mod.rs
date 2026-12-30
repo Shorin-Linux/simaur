@@ -155,7 +155,13 @@ impl Run {
                 // As many of them at once as one plan can hold with all they need.
                 while !rest.is_empty() {
                     let now = rest.len().min(many);
-                    let mut p = match u.plan(&rest[..now].iter().map(|n| n.0.to_owned()).collect::<Vec<_>>(), &self.o, &STOP) { Err(Fail::Many) if now > 1 => { many = now / 2; continue; } p => p? };
+                    let mut p = match u.plan(&rest[..now].iter().map(|n| n.0.to_owned()).collect::<Vec<_>>(), &self.o, &STOP) {
+                        Ok(p) => p,
+                        Err(Fail::Many) if now > 1 => { many = now / 2; continue; }
+                        // It needs more than that on its own.
+                        Err(Fail::Many) => { self.did.left.push((rest.remove(0).0.to_owned(), Fail::Many)); continue; }
+                        Err(f) => { end = Err(f.into()); break; }
+                    };
                     rest.drain(..now);
                     let r = self.partly(&mut p);
                     self.did.left.append(&mut p.left);
