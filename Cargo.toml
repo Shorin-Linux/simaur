@@ -1,0 +1,30 @@
+[package]
+name = "simaur"
+version = "0.1.0"
+edition = "2024"
+authors = ["shorin"]
+license = "MIT"
+description = "Installs packages from the AUR: a small library, and a command on top of it"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "simaur"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+# System calls that std has no words for: namespaces, descriptors that are passed on, users.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

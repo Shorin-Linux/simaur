@@ -1,0 +1,102 @@
+# simaur 的设计
+
+simaur 从 AUR 安装软件。它由一个 Rust 库和一个建立在库之上的命令组成。库把安装拆成独立的步骤，每一步的结果都交给调用者，由调用者决定是否继续。命令把这些步骤连起来，供脚本和其他语言的程序使用。
+
+## 原则
+
+- **库不做决定，也不询问。** 选用哪个软件包、是否安装被判定为不安全的软件包、是否移除冲突的软件包，都由调用者决定。
+- **库不认识它的调用者。** 库不输出文字，错误是带类型的值，界面文字由调用者负责。
+- **构建之前不运行 PKGBUILD 中的任何内容。** 版本和依赖只从 `.SRCINFO` 读取。
+- **来自外部的内容都不可信。** 包括 AUR 的回答、构建文件、构建过程的输出和构建出的软件包。
+- **以 root 身份执行的操作只有一种。** 就是「用 pacman 安装这些软件包」。执行之前会重新核对 pacman 将要做的事，超出计划就拒绝。
+- **不刷新 pacman 的数据库。** 如果安装会使已安装的软件包单独升级，就报告「需要先更新系统」。
+
+## 步骤
+
+| 步骤 | 库 | 命令 |
+|---|---|---|
+| 1. 查询并制定计划，下载构建文件 | `plan` | `simaur plan`、`simaur fetch` |
+| 2. 决定 | 调用者 | 询问一次，或者 `--yes` |
+| 3. 安装软件仓库中的软件包 | `Plan::before`、`Root::run` | `simaur install` |
+| 4. 构建 | `Plan::build` | 同上 |
+| 5. 安装构建出的软件包 | `Plan::after`、`Root::run` | 同上 |
+| 6. 移除仅用于构建的软件包 | `Root::end` | 同上 |
+
+计划（`Plan`）包含全部构建文件的内容。步骤 4 使用的就是步骤 1 得到的内容，两者之间不会重新下载。
+
+## 库
+
+```rust
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+
+let options = simaur::Options::new("/home/me/.cache/example".into());
+let stop = AtomicBool::new(false); // 设为 true 即可中止任何一步
+
+let plan = simaur::plan(&["paru".into()], &options, &stop)?;
+for part in &plan.aur {
+    println!("{} {:?}", part.recipe.base, part.recipe.verdict); // VAUR 的判定
+    for file in &part.recipe.files { /* 供审查的构建文件 */ }
+}
+
+// 由调用者决定如何取得 root 权限，另一端运行 simaur::serve()。
+let mut root = simaur::Root::start(Command::new("sudo").args(["simaur", "as-root"]))?;
+for action in plan.before() { root.run(&action, &stop, &mut |_| {})?; }
+let mut built = vec![];
+for n in 0..plan.aur.len() {
+    plan.build(n, &mut built, &options, &stop, &mut |output| {})?;
+    for action in plan.after(n, &built)? { root.run(&action, &stop, &mut |_| {})?; }
+}
+root.end();
+```
+
+- `Options`：缓存目录，是否使用 VAUR，是否使用沙盒。`Options::new` 会检查沙盒是否可用。
+- `Plan`：`names`（请求的名称）、`current`（已安装且无需更新）、`repository`（软件仓库中的软件包）、`aur`（按构建顺序排列的构建文件和软件包）、`remove`（因冲突而移除）。每个软件包都标明用途：`Asked`（请求安装）、`Needed`（运行时依赖）、`Build`（仅用于构建）。
+- `Plan::save`、`Plan::load`：把计划和构建文件写入目录，以及重新读取。`Plan::id` 是全部内容的校验值，任何一个字节不同，校验值就不同。
+- `Action`：一次 pacman 安装，包含软件包、允许安装的全部内容、允许移除的软件包。自带 root 程序的调用者可以自己执行它，不使用 `Root`。
+- `updates`：已安装的 AUR 软件包中有新版本的部分，包括 `-git` 软件包。
+- `Fail`：出错的原因，例如 `Missing`、`Conflict`、`Outdated`、`Offline`、`Build`。
+
+## 沙盒
+
+安装了 bubblewrap 并且系统允许普通用户使用时，构建在沙盒中进行：看不到用户的文件，只能写入自己的工作目录；先在没有网络的情况下构建，确实需要网络时才提供，并且只能连接互联网，不能连接本机和局域网。AUR 中仅用于构建的依赖不会安装到系统，而是叠加在沙盒中。
+
+没有沙盒时，构建与其他 AUR 助手相同，使用独立的 HOME，结束后终止残留的进程。计划中的 `sandbox` 说明使用哪种方式。使用 `--sandbox` 时，没有沙盒就停止。
+
+## root 权限
+
+`simaur as-root` 是以 root 身份运行的部分。它从标准输入读取 `Action`，软件包文件的内容也从标准输入传入，因此不接受任何路径。安装之前，它把 pacman 的计划和 `Action` 比较，并核对文件的 SHA-256。只为构建而安装的软件包记录在 `/var/cache/simaur/tools`，在标准输入关闭时移除；如果中途断电，下一次运行时移除。
+
+以 root 身份启动时，`simaur` 先启动这一部分，然后切换为普通用户。使用 `--user 用户` 指定该用户；没有指定时使用临时用户，临时用户只在 simaur 自己的挂载命名空间中可见，结束后不留下任何内容。
+
+## 命令
+
+```text
+simaur install 软件包…            安装，已安装且为最新版本时不做任何操作
+simaur install --from 目录        安装 fetch 保存的内容
+simaur plan 软件包…               显示将要执行的操作
+simaur fetch 软件包… 目录         把计划和构建文件保存到目录
+simaur updates                    列出可更新的 AUR 软件包
+simaur update                     更新 AUR 软件包
+```
+
+| 选项 | 作用 |
+|---|---|
+| `-y, --yes` | 不询问 |
+| `-q, --quiet` | pacman 和 makepkg 的输出写入日志 |
+| `--json` | 以 JSON 输出（`plan`、`fetch`、`updates`） |
+| `--id 校验值` | 与 `--from` 一起使用，内容不同时停止 |
+| `--unsafe 软件包` | 允许安装被判定为不安全的软件包，可多次使用 |
+| `--sandbox` | 没有沙盒时停止 |
+| `--sudo 程序` | 取得 root 权限的程序，默认为 `sudo` |
+| `--user 用户` | 以 root 身份运行时，用于构建的用户 |
+
+先审查、再安装同一份文件：
+
+```bash
+plan=$(simaur fetch --json paru ./review) || exit
+# 审查 ./review 中的文件
+simaur install --yes --from ./review --id "$(jq -r .id <<< "$plan")"
+```
+
+退出代码见 [docs/命令.md](docs/命令.md)，JSON 的格式见 [docs/json.md](docs/json.md)。
