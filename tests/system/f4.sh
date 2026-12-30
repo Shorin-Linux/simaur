@@ -8,7 +8,7 @@ python3 -I - <<'P'
 open('/tmp/r.py', 'w').write(open('/t/recipes.py').read().split('\n')[1] + "\nadd('f-new', p('f-new', ver='2'))\n")
 P
 chmod 755 /t; echo '#!/bin/sh
-exec sudo python3 -I /t/aur.py setup /tmp/r.py' > /usr/local/bin/moves-on; chmod 755 /usr/local/bin/moves-on
+exec sudo SIMAUR_BOX=1 python3 -I /t/aur.py setup /tmp/r.py' > /usr/local/bin/moves-on; chmod 755 /usr/local/bin/moves-on
 MEANWHILE=moves-on t "the AUR moves on meanwhile" 0 env MEANWHILE=moves-on $R f-new; pacman -Q f-new; drop f-new
 for how in 'echo "touch /tmp/evil-ran" >> $d/b/f-new/PKGBUILD' 'echo x > $d/b/f-new/more' 'rm $d/b/f-new/PKGBUILD; ln -s /etc/passwd $d/b/f-new/PKGBUILD' 'sed -i s/f-new/f-fail/ $d/b/plan.json' 'chmod +x $d/b/f-new/PKGBUILD' 'echo > $d/b/plan.json' 'rm -r $d/b/f-new' 'rm $d/b/f-new/PKGBUILD; mkfifo $d/b/f-new/PKGBUILD' 'plan=${plan/\"id\":\"?/\"id\":\"x}'; do NOT="f-new f-fail" t "changed: $how" 12 env MEANWHILE="$how" timeout 30 $R f-new; done
 MEANWHILE= HAS=f-new t "installed by somebody meanwhile" 0 env MEANWHILE="simaur install --yes f-new > /dev/null 2>&1" $R f-new; drop f-new

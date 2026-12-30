@@ -15,4 +15,4 @@ jq -r 'if .repository == [] then empty else "from repositories: \([.repository[]
 k=(); while IFS= read -r b; do
   grep -c "" "$D/r/$b/PKGBUILD" > /dev/null; jq -r --arg b "$b" '.aur[] | select(.base == $b) | "review \($b): \(.files | length) files, \(.history.count) commits, last by \(.history.changes[0].name), votes \(.about.NumVotes // "?")\(if .history.since then ", changes since \(.history.since.version): \(.history.since.diff | split("\n") | map(select(test("^[+-][^+-]"))) | length) lines" else "" end)"' <<< "$p"
   [[ " ${SKIP:-} " != *" $b "* ]] || k+=(--skip "$b"); done < <(jq -r '.aur[].base' <<< "$p")
-c=0; simaur install --yes --quiet --from "$D/r" --id "$(jq -r .id <<< "$p")" "${k[@]}" ${MORE:-} || c=$?; exit $c
+c=0; simaur install --yes --replace --quiet --from "$D/r" --id "$(jq -r .id <<< "$p")" "${k[@]}" ${MORE:-} || c=$?; exit $c

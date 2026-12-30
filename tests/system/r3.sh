@@ -7,7 +7,7 @@ touch /var/lib/pacman/db.lck; b=$EPOCHSECONDS; NEVER="uilding" SAYS="database is
 out=$(${AS:-} $I f-new figlet 2>&1 < /dev/null); c=$?; e=$((EPOCHSECONDS - b)); [ -e /var/lib/pacman/db.lck ] || echo "WRONG the lock is gone"; rm -f /var/lib/pacman/db.lck; NOT="f-new figlet" check "left behind, seen before building" 10 $c "$out"; echo "after $e s"
 NEVER= SAYS=
 mkdir -p /var/cache/simaur; echo "f-nothing 1" > /var/cache/simaur/tools; touch /var/lib/pacman/db.lck; b=$EPOCHSECONDS; out=$(${AS:-} $I f-new 2>&1 < /dev/null); c=$?; rm -f /var/lib/pacman/db.lck /var/cache/simaur/tools; NOT=f-new check "with something to clean up" 10 $c "$out"; echo "after $((EPOCHSECONDS - b)) s"
-touch /var/lib/pacman/db.lck; (exec 9> /var/lib/pacman/db.lck; sleep 4; rm -f /var/lib/pacman/db.lck) & HAS=f-new SAYS="another program is using pacman" t "somebody else has it" 0 $I f-new; drop f-new
+touch /var/lib/pacman/db.lck; (exec 9> /var/lib/pacman/db.lck; sleep 15; rm -f /var/lib/pacman/db.lck) & HAS=f-new SAYS="another program is using pacman" t "somebody else has it" 0 $I f-new; drop f-new
 if [ -n "${USER_:-}" ]; then echo "--- password"
 useradd -m w 2>/dev/null; echo w:right | chpasswd; echo "w ALL=(ALL) ALL" > /etc/sudoers.d/wheel-w; chmod 600 /etc/sudoers.d/wheel-w; cp /etc/passwd /tmp/passwd
 W="setpriv --reuid w --regid w --init-groups env HOME=/home/w USER=w"; pw() { (cd /home/w; $W $A "$@"); }
