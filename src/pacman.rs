@@ -1,7 +1,8 @@
 //! Asking pacman, as whoever we are: what's installed, what the repositories have, and what would happen. Nothing here changes anything.
 
+use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::Fail;
 use crate::check::{Item, is_name};
@@ -93,10 +94,26 @@ pub fn serve(needs: &[String]) -> Result<(Vec<String>, Vec<String>), Fail> {
 /// All packages in the repositories that provide something, each with its repository, in pacman's order. pacman itself would only say it for one name after the other, and takes longer for that.
 pub fn providers() -> Vec<(String, Local)> {
     let repos = setting("--repo-list");
-    let read = |r: &String| command("/usr/bin/bsdtar").args(["-xOf", &format!("{SYNC}/{r}.db"), "*/desc"]).output().map(|o| provided(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
+    let read = |r: &String| {
+        let Ok(mut c) = command("/usr/bin/bsdtar").args(["-xOf", &format!("{SYNC}/{r}.db"), "*/desc"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return vec![] };
+        let v = c.stdout.take().map(|o| provided(BufReader::new(o))).unwrap_or_default();
+        c.wait().ok();
+        v
+    };
     std::thread::scope(|s| repos.iter().map(|r| (r, s.spawn(|| read(r)))).collect::<Vec<_>>().into_iter().flat_map(|(r, t)| t.join().unwrap_or_default().into_iter().map(|l| (r.clone(), l))).collect())
 }
-fn provided(s: &str) -> Vec<Local> { s.split("%FILENAME%\n").filter(|p| p.contains("\n%PROVIDES%\n")).filter_map(local).filter(|l| is_name(&l.name)).collect() }
+/// Reads one after the other, as all of them at once would take a lot of memory.
+fn provided(mut r: impl BufRead) -> Vec<Local> {
+    let (mut v, mut one, mut line) = (vec![], String::new(), vec![]);
+    loop {
+        line.clear();
+        let n = r.read_until(b'\n', &mut line).unwrap_or(0);
+        if n > 0 && line != b"%FILENAME%\n" { one += &String::from_utf8_lossy(&line); continue; }
+        if one.contains("\n%PROVIDES%\n") { v.extend(local(&one).filter(|l| is_name(&l.name))); }
+        one.clear();
+        if n == 0 { return v; }
+    }
+}
 /// Whether pacman has fetched the lists of all repositories at least once. It doesn't say so when it only plans.
 pub fn has_lists() -> bool { let v = setting("--repo-list"); v.iter().all(|r| Path::new(SYNC).join(format!("{r}.db")).exists()) }
 /// Which of these a repository has, by just this name.
@@ -112,7 +129,7 @@ pub fn groups(names: &[String]) -> Vec<(String, String)> {
     let names: Vec<&String> = names.iter().filter(|n| is_name(n)).collect();
     if names.is_empty() { return vec![]; }
     let mut c = command(PACMAN);
-    c.args(["-Sg", "--"]).args(names).stderr(std::process::Stdio::null());
+    c.args(["-Sg", "--"]).args(names).stderr(Stdio::null());
     // It's also an error if some aren't there.
     c.output().map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split_once(' ')).filter(|(_, n)| is_name(n)).map(|(g, n)| (g.to_owned(), n.to_owned())).collect()).unwrap_or_default()
 }
@@ -162,7 +179,7 @@ pub mod tests {
     fn who_provides_something() {
         let one = |n: &str, more: &str| format!("%FILENAME%\n{n}.zst\n\n%NAME%\n{n}\n\n%VERSION%\n1-1\n\n{more}");
         let s = one("a", "%PROVIDES%\ncron\nx=2\n\n") + &one("b", "%DESC%\nx\n\n") + &one("-c", "%PROVIDES%\ncron\n") + &one("d", "%PROVIDES%\ncron=3\n");
-        assert_eq!(provided(&s), [l("a", "1-1", &[], &["cron", "x=2"], &[]), l("d", "1-1", &[], &["cron=3"], &[])]);
+        assert_eq!(provided(s.as_bytes()), [l("a", "1-1", &[], &["cron", "x=2"], &[]), l("d", "1-1", &[], &["cron=3"], &[])]);
     }
     #[test]
     fn plans() {
