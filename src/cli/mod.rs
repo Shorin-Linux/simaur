@@ -175,6 +175,8 @@ impl Run {
         Ok(c)
     }
 }
+/// A log of nothing would only take the place of one that says something.
+impl Drop for Run { fn drop(&mut self) { if let Some((p, f)) = self.log.take() && f.metadata().is_ok_and(|m| m.len() == 0) { self.rooted(|| { fs::remove_file(&p).ok(); p.parent().map(fs::remove_dir); }); } } }
 /// Whether it's to go on. Only somebody at a terminal can say so.
 fn ask() -> Result<(), Over> {
     if !io::stdin().is_terminal() { wrong(&tr!("无法在非交互环境中确认安装，请使用 --yes。", "can't ask without a terminal. Use --yes.")); return Err(Over(REFUSED)); }
