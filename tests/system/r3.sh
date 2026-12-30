@@ -20,9 +20,9 @@ echo 'commit(R + "/work/f-new", {".SRCINFO": "pkgbase = \n"}, R + "/git/f-new.gi
 python3 -I /t/aur.py setup /t/recipes.py; rm -f /tmp/evil-ran
 echo "--- offline"
 $I f-new f-dep f-split > /dev/null 2>&1; pacman -S --noconfirm --asdeps tree > /dev/null 2>&1
-touch /tmp/net-off; SAYS="weren't checked for newer versions: f-new f-dep" t "all is there, and no network" 0 $I f-new f-dep tree; pacman -Qe tree > /dev/null || echo "WRONG tree isn't marked"
+touch /tmp/net-off; SAYS="2 installed packages couldn't be checked for newer versions: f-new f-dep" NEVER="up to date: .*f-" t "all is there, and no network" 0 $I f-new f-dep tree; pacman -Qe tree > /dev/null || echo "WRONG tree isn't marked"
 SAYS="f-lib" t "a dependency by its name" 0 $I f-lib; NOT=f-ok t "one is missing" 7 $I f-new f-ok; HAS=figlet t "from a repository, as it's in the cache" 0 $I f-new figlet; t "updates" 7 simaur updates; simaur plan --json f-new 2>&1 | cut -c1-600; rm /tmp/net-off
-echo 503 > /tmp/aur-bad; SAYS="weren't checked" t "all is there, and the AUR is out of order" 0 $I f-new f-dep; rm /tmp/aur-bad; drop f-new f-dep f-split f-lib figlet tree
+echo 503 > /tmp/aur-bad; SAYS="couldn't be checked" NEVER="up to date" t "all is there, and the AUR is out of order" 0 $I f-new f-dep; rm /tmp/aur-bad; drop f-new f-dep f-split f-lib figlet tree
 echo "--- a sandbox that wasn't planned"
 mv /usr/bin/bwrap /usr/bin/bwrap.off 2>/dev/null; rm -rf /tmp/p; ${AS:-} simaur fetch f-new /tmp/p > /dev/null 2>&1; mv /usr/bin/bwrap.off /usr/bin/bwrap 2>/dev/null
 SAYS="planned without a sandbox|no sandbox" NOT=f-new t "wants one, planned without" 14 $I --sandbox --from /tmp/p; HAS=f-new t "as it was planned" 0 $I --from /tmp/p; drop f-new; rm -rf /tmp/p

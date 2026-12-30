@@ -72,7 +72,7 @@
 | `remove` | 因为与 `by` 冲突而要移除的已安装软件包。如果 `automatic` 为 `false`，请先让用户确认，然后在安装时使用 `--replace`。如果它为 `true`，`by` 会保留在系统中，而且它在软件库中声明替代这个软件包，或者两者来自同一份构建文件，这份构建文件不再生成被移除的软件包 |
 | `left` | 使用 `--keep-going` 时跳过的软件包，`error` 的格式见[错误](#错误) |
 | `choices` | 可以由多个软件包提供的依赖。`by` 是需要它的软件包，如果它是你请求安装的名称，就是空字符串。`from` 的第一项是计划选用的软件包，其余的可以用 `--prefer` 选择。AUR 中的软件包 `repo` 为 `aur`，`votes` 是票数 |
-| `unchecked` | `current` 中由于无法连接 AUR 而未检查是否有新版本的软件包 |
+| `unchecked` | `current` 中未能检查是否有新版本的软件包，例如无法连接 AUR |
 
 `left`、`choices` 和 `unchecked` 只用于显示。它们不影响 `id`，`install --from` 也不读取它们，安装结果中的 `left` 不包含 `fetch` 跳过的软件包。如果你需要显示它们，请保留 `fetch` 的输出。
 
@@ -131,7 +131,8 @@
   "updates": [
     { "name": "yay-bin", "old": "13.0.0-1", "new": "13.1.0-1", "moving": false, "ignored": false, "verdict": "safe", "danger": 1, "reason": "" }
   ],
-  "missing": ["my-package"]
+  "missing": ["my-package"],
+  "unchecked": []
 }
 ```
 
@@ -139,6 +140,7 @@
 - `moving` 为 `true` 时，上游有新的提交，`new` 是构建文件中的版本，可能与 `old` 相同。
 - `ignored` 表示软件包在 `pacman.conf` 的 `IgnorePkg` 中，`simaur update` 不会更新它。
 - `missing` 是已安装、但是软件库和 AUR 中都没有的软件包。
+- `unchecked` 是未能检查是否有新版本的 `-git` 软件包，它们不在 `updates` 中。这时退出代码仍然是 0，所以只有 `updates` 和 `unchecked` 都为空时，才能确定没有新版本。
 
 ## 安装和更新的结果
 
@@ -153,6 +155,7 @@
     { "name": "downgrade", "version": "12.0.4-1", "for": "asked", "verdict": "safe" }
   ],
   "current": [],
+  "unchecked": [],
   "marked": [],
   "removed": [],
   "left": [{ "name": "no-such-package", "error": { "kind": "missing", "names": ["no-such-package"] } }],
@@ -166,6 +169,7 @@
 |---|---|
 | `installed` | 已安装或更新的软件包，不包含只用于构建的软件包。`for` 和 `verdict` 与安装计划中的含义相同，来自软件库的软件包没有 `verdict` |
 | `current` | 已安装并且无需更新的软件包 |
+| `unchecked` | 已安装、但是未能检查是否有新版本的软件包。使用 `install` 时，它们也在 `current` 中 |
 | `marked` | 已标记为单独指定安装的软件包。使用 `--asdeps` 时，它是已保留为依赖的软件包 |
 | `removed` | 因为冲突而移除的软件包，不包含只用于构建的软件包 |
 | `left` | 没有尝试安装的软件包和原因 |

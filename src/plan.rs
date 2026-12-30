@@ -212,7 +212,11 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
         }
     }
     let mut changed: Vec<String> = if w.renew { own.iter().filter(|n| n.ends_with(fresh::GIT)).cloned().collect() } else { vec![] };
-    for ((l, f), s) in old.iter().zip(fresh::moved(&old, ask)) { if let State::New(_) = s { changed.push(f.name.clone()); far.push(f.clone()) } else { p.current.push(as_it_is(l)) } }
+    for ((l, f), s) in old.iter().zip(fresh::moved(&old, ask)) {
+        if let State::New(_) = s { changed.push(f.name.clone()); far.push(f.clone()); continue; }
+        p.current.push(as_it_is(l));
+        if s == State::Unknown { p.unchecked.push(l.name.clone()); }
+    }
     // Something in a repository may stand for it, as with pacman, if nothing that's there does.
     asked.retain(|n| { let l = l.iter().find(|l| !w.far.contains(n) && l.serves(n)); p.current.extend(l.map(as_it_is)); if l.is_some() && miss.is_some() { p.unchecked.push(n.clone()); } l.is_none() });
     // The AUR may have one of just that name, and as long as that can't be told nothing else is taken for it.

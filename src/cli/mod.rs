@@ -58,14 +58,14 @@ fn usage(s: &str) -> Over { wrong(s); Over(USAGE, Some(words::error("usage", &[s
 
 /// What has become of it.
 #[derive(Default)]
-struct Did { installed: Vec<(Item, For, Option<&'static str>)>, current: Vec<String>, marked: Vec<String>, removed: Vec<Item>, left: Vec<(String, Fail)>, failed: Vec<(String, Fail)> }
+struct Did { installed: Vec<(Item, For, Option<&'static str>)>, current: Vec<String>, unchecked: Vec<String>, marked: Vec<String>, removed: Vec<Item>, left: Vec<(String, Fail)>, failed: Vec<(String, Fail)> }
 impl Did {
     fn json(&self, log: Option<&Path>, error: Option<Json>) -> Json {
         let of = |i: &Item| [("name", (&i.name).into()), ("version", (&i.version).into())];
         let names = |v: &[String]| Json::from(v.iter().map(Json::from).collect::<Vec<_>>());
         let why = |v: &[(String, Fail)]| Json::from(v.iter().map(|(n, f)| [("name", n.into()), ("error", f.json())].into()).collect::<Vec<_>>());
         [
-            ("format", 1u64.into()), ("installed", self.installed.iter().map(|(i, w, verdict)| { let m: Vec<(String, Json)> = of(i).into_iter().chain([("for", w.name().into())]).chain(verdict.map(|v| ("verdict", v.into()))).map(|(k, v)| (k.to_owned(), v)).collect(); Json::Map(m) }).collect::<Vec<_>>().into()), ("current", names(&self.current)), ("marked", names(&self.marked)),
+            ("format", 1u64.into()), ("installed", self.installed.iter().map(|(i, w, verdict)| { let m: Vec<(String, Json)> = of(i).into_iter().chain([("for", w.name().into())]).chain(verdict.map(|v| ("verdict", v.into()))).map(|(k, v)| (k.to_owned(), v)).collect(); Json::Map(m) }).collect::<Vec<_>>().into()), ("current", names(&self.current)), ("unchecked", names(&self.unchecked)), ("marked", names(&self.marked)),
             ("removed", self.removed.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()), ("left", why(&self.left)), ("failed", why(&self.failed)), ("log", log.map_or(Json::Null, |p| (&*p.to_string_lossy()).into())), ("error", error.unwrap_or(Json::Null)),
         ].into()
     }
@@ -150,6 +150,7 @@ impl Run {
                 self.shut_in()?;
                 let u = simaur::updates(&self.o, &STOP)?;
                 self.show(&u);
+                self.did.unchecked.clone_from(&u.unchecked);
                 let mut rest: Vec<(&str, &str)> = u.list.iter().filter(|u| !u.ignored).map(|u| (u.name.as_str(), u.old.as_str())).collect();
                 let (mut many, mut end) = (MANY, Ok(()));
                 // As many of them at once as one plan can hold with all they need.
@@ -205,12 +206,14 @@ impl Run {
         Ok(q)
     }
     fn go_on(&mut self, p: &Plan) -> Result<(), Over> {
+        for n in &p.unchecked { if !self.did.unchecked.contains(n) { self.did.unchecked.push(n.clone()); } }
         let is_done = if self.a.dir.is_some() { p.is_done() } else { p.repository.is_empty() && p.aur.is_empty() && p.mark.is_empty() };
         if !is_done { if self.a.dir.is_some() && !p.is_still() { return Err(Fail::Changed.into()); } return self.install(p); }
-        if !p.unchecked.is_empty() { warn(&words::unchecked(p)); }
+        if !p.unchecked.is_empty() { warn(&words::unchecked(&p.unchecked)); }
         // What was planned before may be there by now, which is as good.
         self.did.current.extend(p.current.iter().map(|i| &i.name).chain(p.repository.iter().filter(|q| q.why == For::Asked).map(|q| &q.item.name)).chain(p.aur.iter().flat_map(|a| &a.packages).filter(|n| n.1 == For::Asked).map(|n| &n.0)).cloned());
-        note(&if p.names.is_empty() { tr!("没有需要安装的软件包。", "there's nothing to install.") } else if p.current.is_empty() { tr!("已安装，无需更新：{}", "installed and up to date: {}", p.names.join(" ")) } else { words::current(&p.current) });
+        let same = if p.current.is_empty() { p.names.join(" ") } else { words::current(p) };
+        if p.names.is_empty() { note(&tr!("没有需要安装的软件包。", "there's nothing to install.")); } else if !same.is_empty() { note(&tr!("已安装，无需更新：{same}", "installed and up to date: {same}")); }
         Ok(())
     }
     /// Installs what can be of it. What can't comes to those that are left out.
@@ -240,12 +243,13 @@ impl Run {
     fn is_free(&self) -> Result<(), Fail> { match &self.a.dir { Some(d) if self.rooted(|| fs::read_dir(d).is_ok_and(|mut l| l.next().is_some()) || d.is_file()) => Err(Fail::Other(tr!("{} 不是空目录。", "{} isn't an empty folder.", d.display()))), _ => Ok(()) } }
     fn rooted<T>(&self, f: impl FnOnce() -> T) -> T { match &self.user { Some(u) => u.as_root(f), None => f() } }
     fn show(&self, u: &Updates) {
-        if u.list.is_empty() { note(&tr!("AUR 软件包均为最新版本。", "all AUR packages are up to date.")); } else { put(&words::updates(u, colour())); }
+        if !u.list.is_empty() { put(&words::updates(u, colour())); } else if u.unchecked.is_empty() { note(&tr!("AUR 软件包均为最新版本。", "all AUR packages are up to date.")); } else { note(&tr!("未发现可更新的 AUR 软件包。", "no AUR updates found.")); }
+        if !u.unchecked.is_empty() { warn(&words::unchecked(&u.unchecked)); }
         if !u.missing.is_empty() { warn(&tr!("AUR 中没有以下已安装的软件包：{}", "these installed packages aren't in the AUR: {}", u.missing.join(" "))); }
     }
     fn warn_about(&self, p: &Plan) {
         if !p.aur.is_empty() && !p.sandbox { warn(&tr!("沙盒不可用，AUR 软件包将在沙盒外构建。", "no sandbox available. AUR packages are built outside of one.")); }
-        if !p.unchecked.is_empty() { warn(&words::unchecked(p)); }
+        if !p.unchecked.is_empty() { warn(&words::unchecked(&p.unchecked)); }
         if !p.vaur { return; }
         let none: Vec<&str> = p.aur.iter().filter(|a| a.recipe.verdict == Verdict::Unknown).map(|a| a.packages[0].0.as_str()).collect();
         if !none.is_empty() { warn(&tr!("未能取得 VAUR 对以下软件包的判定：{}", "couldn't get VAUR's rating of: {}", none.join(" "))); }

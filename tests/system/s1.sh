@@ -56,7 +56,7 @@ add('z-name', p('z-name'))
 P
 SAYS="1. z-name 1-1" t "there's one in the AUR" 0 simaur plan z-name; echo 503 > /tmp/aur-bad
 NOT="o-prov z-name o-real" t "nothing else is taken for it" 7 $I z-name o-real; HAS=o-real NOT=o-prov SAYS="left out z-name: aur.archlinux.org" t "with --keep-going the rest is installed" 7 $I -k z-name o-real; HAS=o-real t "one of just that name in a repository" 0 $I o-real
-pacman -S --noconfirm o-prov > /dev/null 2>&1; SAYS="weren't checked for newer versions: z-name" t "something that's there stands for it" 0 $I z-name; rm /tmp/aur-bad; drop o-prov o-real
+pacman -S --noconfirm o-prov > /dev/null 2>&1; SAYS="1 installed package couldn't be checked for newer versions: z-name" t "something that's there stands for it" 0 $I z-name; rm /tmp/aur-bad; drop o-prov o-real
 echo "--- it moves on while it's installed"
 own o-dep 3-1 0; own o-extra 1-1 0; aur <<'P'
 add('z-own', p('z-own', more='depends=(o-dep)'))

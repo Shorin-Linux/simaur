@@ -66,6 +66,15 @@ impl Info {
         v.sort_by_key(|(_, (url, _))| url.trim_end_matches('/').rsplit('/').next().map(|n| n.trim_end_matches(".git")) != Some(self.base.trim_end_matches("-git")));
         v
     }
+    /// Whether it's made from the last state of a project that isn't one of those.
+    pub(crate) fn is_beyond(&self) -> bool { self.sources().iter().any(|s| moves(s) && last_state(s).is_none()) }
+}
+/// Whether a source is the last state of something, whoever may be asked for it.
+fn moves(source: &str) -> bool {
+    let url = source.split_once("::").map_or(source, |s| s.1);
+    let (url, what) = url.split_once('#').unwrap_or((url, ""));
+    let way = url.split(':').next().unwrap_or("");
+    url.contains(':') && (way.contains('+') || ["git", "svn", "hg", "bzr", "fossil"].contains(&way)) && (what.is_empty() || what.starts_with("branch="))
 }
 /// How makepkg calls a project's repository.
 fn folder(source: &str) -> &str {
@@ -111,6 +120,9 @@ pub mod tests {
         assert_eq!(of("git://a.org/x?signed", "x"), ["x HEAD"]);
         for no in ["git+ssh://a.org/x", "git+file:///etc", "https://a.org/x.git", "git+https://a.org/x#commit=1", "git+https://a.org/x#branch=-x", "hg+https://a.org/x", "git+-x"] { assert!(of(no, "x").is_empty(), "{no}"); }
         assert_eq!((info("a", "\tsource = git+https://a.org/x").tools(), info("a", "\tsource = x\n\tmakedepends = cmake").tools()), (vec!["git".to_owned()], vec!["cmake".to_owned()]));
+        let of = |s: &str| info("a-git", &format!("\tsource = {s}")).is_beyond();
+        assert!(["git+http://a.org/a", "x::git+ssh://a.org/a.git#branch=b", "svn+https://a.org/a", "hg+https://a.org/a", "svn://a.org/a", "bzr+lp:a"].iter().all(|s| of(s)));
+        assert!(!["git+https://a.org/a", "git+http://a.org/a#tag=v1", "hg+https://a.org/a#revision=1", "https://a.org/a.tar.gz", "a.patch", "git"].iter().any(|s| of(s)));
         // As makepkg calls them.
         for (s, n) in [("git+https://a.org/x/b.git", "b"), ("git+https://a.org/b/?signed#branch=c/d", "b"), ("b.git::git+https://a.org/x", "b.git"), ("git+https://a.org/b.git.old", "b"), ("git+https://a.org/..", "..")] { assert_eq!(folder(s), n); }
         for (s, r) in [("pkgver() {\n", true), ("  pkgver ()\n{", true), ("function pkgver {", true), ("pkgver=1\necho \"$pkgver\"\n", false)] { assert_eq!(finds_version(s), r, "{s}"); }

@@ -78,8 +78,9 @@ fn verdict(v: &Verdict) -> String {
 fn why(v: &Verdict) -> Option<&str> { if let Verdict::Unsafe { why, .. } = v { Some(why.as_str()).filter(|w| !w.is_empty()) } else { None } }
 pub fn title(s: &str, colour: bool) -> String { if colour { format!("\x1b[1;36m=== {s} ===\x1b[0m") } else { format!("=== {s} ===") } }
 pub fn names(v: &[Item]) -> String { v.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ") }
-pub fn current(v: &[Item]) -> String { tr!("已安装，无需更新：{}", "installed and up to date: {}", names(v)) }
-pub fn unchecked(p: &Plan) -> String { tr!("无法连接 AUR，未检查以下软件包是否有新版本：{}", "couldn't reach the AUR, so these weren't checked for newer versions: {}", p.unchecked.join(" ")) }
+/// Those of which that's known.
+pub fn current(p: &Plan) -> String { p.current.iter().map(|i| i.name.as_str()).filter(|n| !p.unchecked.iter().any(|u| u == n)).collect::<Vec<_>>().join(" ") }
+pub fn unchecked(v: &[String]) -> String { let (n, s) = (v.len(), if v.len() == 1 { "" } else { "s" }); tr!("未能检查 {n} 个已安装的软件包是否有新版本：{}", "{n} installed package{s} couldn't be checked for newer versions: {}", v.join(" ")) }
 /// The whole plan, as lines.
 pub fn plan(p: &Plan, colour: bool) -> String {
     use simaur::For;
@@ -101,7 +102,8 @@ pub fn plan(p: &Plan, colour: bool) -> String {
     for c in &p.choices { s += &tr!("依赖 {} 由 {} 提供，其他可选软件包：{}\n", "Dependency {} is provided by {}, other packages that provide it: {}\n", c.need, c.from[0].name, c.from[1..].iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(" ")); }
     for g in &p.remove { s += &if g.automatic { tr!("移除：{}-{}（由 {} 替代）\n", "Removed: {}-{} (replaced by {})\n", g.name, g.version, g.by) } else { tr!("移除：{}-{}（与 {} 冲突）\n", "Removed: {}-{} (in conflict with {})\n", g.name, g.version, g.by) }; }
     if p.download() > 0 { s += &tr!("下载大小：{}\n", "Download size: {}\n", size(p.download())); }
-    if !p.current.is_empty() { s += &tr!("已安装，无需更新：{}\n", "Installed and up to date: {}\n", names(&p.current)); }
+    let same = current(p);
+    if !same.is_empty() { s += &tr!("已安装，无需更新：{same}\n", "Installed and up to date: {same}\n"); }
     for (n, why) in &p.left { s += &tr!("跳过：{n}（{}）\n", "Left out: {n} ({})\n", failed(why).trim_end_matches(['。', '.'])); }
     if !p.mark.is_empty() { s += &if p.asdeps { tr!("保留为依赖：{}\n", "Kept as dependencies: {}\n", names(&p.mark)) } else { tr!("标记为单独指定安装：{}\n", "Marked as explicitly installed: {}\n", names(&p.mark)) }; }
     s

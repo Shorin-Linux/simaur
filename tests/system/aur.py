@@ -75,6 +75,9 @@ class H(http.server.BaseHTTPRequestHandler):
         if host == 'aur2.example.org' and not p.startswith('/rpc/'): # Another AUR, with nothing but files.
             f = os.path.realpath(R + '/git' + p.removeprefix('/sub')); return self.say(200, open(f, 'rb').read(), 'text/plain') if '.git/' in p and f.startswith(R + '/git/') and os.path.isfile(f) else self.say(404, b'')
         if p == '/cgit/aur.git/plain/.SRCINFO':
+            if os.path.exists('/tmp/page-bad'): # Only this is out of order. 0: nobody answers.
+                c = int(open('/tmp/page-bad').read())
+                return self.say(c, b'<html>sorry</html>', 'text/html') if c else self.connection.close()
             f = f"{R}/work/{q['h'][0]}/.SRCINFO"; return self.say(200, open(f, 'rb').read(), 'text/plain') if os.path.isfile(f) else self.say(404, b'')
         if host == 'code.example.org' and p.startswith('/files/'):
             f = R + p; return self.say(200, open(f, 'rb').read(), 'application/octet-stream') if '..' not in p and os.path.isfile(f) else self.say(404, b'')
