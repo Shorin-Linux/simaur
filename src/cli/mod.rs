@@ -78,7 +78,7 @@ impl Run {
         let log = if a.quiet { Some(log(&cache)?) } else { None };
         let user = if root { Some(User::new(a.user.as_deref()).map_err(|e| { wrong(&e); Over(1) })?) } else { None };
         let mut o = Options::new(user.as_ref().and_then(|u| Some(u.room.as_ref()?.path().to_owned())).unwrap_or(cache));
-        (o.asdeps, o.partial, o.history, o.prefer) = (a.asdeps, a.partial, a.history, a.prefer.clone());
+        (o.asdeps, o.partial, o.history, o.rebuild, o.prefer) = (a.asdeps, a.partial, a.history, a.rebuild, a.prefer.clone());
         (o.vaur, o.keep_sources) = (!a.no_vaur, a.keep_sources);
         if let Some(u) = &a.aur { o.aur = u.clone(); }
         if let Some(p) = &a.conf { o.settings(p, &STOP).map_err(|f| if f == Fail::Stopped { f.into() } else { usage(tr!("无法读取 {}，或者它的内容无效。", "{} can't be read, or it isn't valid.", p.display())) })?; }
@@ -107,7 +107,7 @@ impl Run {
             }
             _ => {
                 self.shut_in()?;
-                let p = match self.a.dir.clone() { Some(d) => self.rooted(|| Plan::load(&d, self.a.id.as_deref()))?, None => simaur::plan(&self.a.names, &self.o, &STOP)? };
+                let p = match self.a.dir.clone() { Some(d) => self.skipped(self.rooted(|| Plan::load(&d, self.a.id.as_deref()))?)?, None => simaur::plan(&self.a.names, &self.o, &STOP)? };
                 if !p.aur.is_empty() && p.sandbox && !self.o.sandbox { return Err(Fail::Sandbox.into()); }
                 if !p.aur.is_empty() && self.a.sandbox && !p.sandbox { wrong(&tr!("安装计划不使用沙盒，请重新运行 simaur fetch。", "this was planned without a sandbox. Run simaur fetch again.")); return Err(Over(code(&Fail::Sandbox))); }
                 if self.a.partial { return self.partly(p); }
@@ -115,11 +115,22 @@ impl Run {
             }
         }
     }
+    /// Without those nobody wants after all.
+    fn skipped(&self, p: Plan) -> Result<Plan, Fail> {
+        if self.a.skip.is_empty() { return Ok(p); }
+        let of = |n: &String| p.aur.iter().find(|a| a.recipe.base == *n || a.packages.iter().any(|q| q.0 == *n)).map(|a| a.recipe.base.as_str());
+        let none: Vec<String> = self.a.skip.iter().filter(|n| of(n).is_none()).cloned().collect();
+        if !none.is_empty() { return Err(Fail::Missing(none)); }
+        let q = p.without(&self.a.skip.iter().filter_map(of).collect::<Vec<_>>(), &self.o, &STOP)?;
+        let too: Vec<&str> = p.names.iter().filter(|n| !q.names.contains(n) && !self.a.skip.iter().any(|s| of(s) == of(n))).map(String::as_str).collect();
+        if !too.is_empty() { warn(&tr!("以下软件包需要已跳过的软件包，因此也已跳过：{}", "also left out, as they need what was left out: {}", too.join(" "))); }
+        Ok(q)
+    }
     fn go_on(&mut self, p: &Plan) -> Result<(), Over> {
         let is_done = if self.a.dir.is_some() { p.is_done() } else { p.repository.is_empty() && p.aur.is_empty() && p.mark.is_empty() };
         if !is_done { return self.install(p); }
         if !p.unchecked.is_empty() { warn(&words::unchecked(p)); }
-        note(&if p.current.is_empty() { tr!("已安装，无需更新：{}", "installed and up to date: {}", p.names.join(" ")) } else { words::current(&p.current) });
+        note(&if p.names.is_empty() { tr!("没有需要安装的软件包。", "there's nothing to install.") } else if p.current.is_empty() { tr!("已安装，无需更新：{}", "installed and up to date: {}", p.names.join(" ")) } else { words::current(&p.current) });
         Ok(())
     }
     /// Installs what can be of it, and says what can't.

@@ -61,6 +61,7 @@ pub struct Plan {
     /** Those of the installed ones of which nobody could say whether there's a newer one. */ pub unchecked: Vec<String>,
     /** Where something else could have been taken. */ pub choices: Vec<Choice>,
     /** What was asked for is only there for others if it's new, and stays what it was if it isn't. Otherwise it's marked as the user's own. */ pub asdeps: bool,
+    /** Those from the AUR that were asked for are built and installed even if they're there already, whatever version they have. */ pub rebuild: bool,
 }
 
 fn serves(parts: &[Part], dep: &str) -> bool { parts.iter().any(|p| p.packages.iter().any(|n| p.recipe.info.serves(&n.0, dep))) }
@@ -165,7 +166,7 @@ fn planned(w: Wish, ask: &Ask) -> Result<Plan, Fail> {
 }
 fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     let l = pacman::locals();
-    let mut p = Plan { names: own.to_vec(), vaur: ask.o.vaur, sandbox: ask.o.sandbox, asdeps: w.asdeps, ..Default::default() };
+    let mut p = Plan { names: own.to_vec(), vaur: ask.o.vaur, sandbox: ask.o.sandbox, asdeps: w.asdeps, rebuild: ask.o.rebuild, ..Default::default() };
     let (mut far, mut asked, mut targets, mut missing): (Vec<Found>, Vec<String>, Vec<String>, Vec<String>) = (vec![], vec![], vec![], own.iter().filter(|n| !is_name(n)).cloned().collect());
     let some = pacman::serve(&own.iter().filter(|n| is_name(n)).cloned().collect::<Vec<_>>())?.0;
     let there = pacman::there(&some)?;
@@ -180,7 +181,7 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     let mut old = vec![];
     for n in rest {
         match (found.remove(&n), have(&n)) {
-            (Some(f), Some(l)) if !w.renew && !is_behind(&l.version, &f.version) => old.push((l, f)),
+            (Some(f), Some(l)) if !w.renew && !p.rebuild && !is_behind(&l.version, &f.version) => old.push((l, f)),
             (Some(f), _) => far.push(f),
             (None, Some(l)) => { p.current.push(as_it_is(l)); if miss.is_some() { p.unchecked.push(n); } }
             (None, None) => asked.push(n),
@@ -326,7 +327,7 @@ impl Plan {
         let l = pacman::locals();
         let has = |n: &str| l.iter().find(|l| l.name == n && (self.asdeps || !pacman::is_for_others(l)));
         self.mark.iter().all(|m| has(&m.name).is_some()) && self.repository.iter().filter(|p| p.why == For::Asked).all(|p| has(&p.item.name).is_some())
-            && self.aur.iter().all(|p| p.packages.iter().filter(|n| n.1 == For::Asked).all(|n| has(&n.0).is_some_and(|l| !p.recipe.is_moving() && !is_behind(&l.version, &p.recipe.info.version))))
+            && self.aur.iter().all(|p| p.packages.iter().filter(|n| n.1 == For::Asked).all(|n| has(&n.0).is_some_and(|l| !self.rebuild && !p.recipe.is_moving() && !is_behind(&l.version, &p.recipe.info.version))))
     }
     /// How much there is to download from pacman's repositories.
     pub fn download(&self) -> u64 { self.repository.iter().map(|p| p.size).sum() }
@@ -335,7 +336,7 @@ impl Plan {
         let asked: Vec<String> = self.aur.iter().flat_map(|p| &p.packages).filter(|n| n.1 == For::Asked).map(|n| n.0.clone()).collect();
         let go = lead(&self.aur, &asked, bases);
         let names: Vec<String> = self.names.iter().filter(|n| !go.contains(n)).cloned().collect();
-        let (room, o) = (Room::new(&o.cache)?, Options { vaur: self.vaur, sandbox: self.sandbox, ..o.clone() });
+        let (room, o) = (Room::new(&o.cache)?, Options { vaur: self.vaur, sandbox: self.sandbox, rebuild: self.rebuild, ..o.clone() });
         let p = planned(Wish { names: &names, renew: true, asdeps: self.asdeps, partial: false }, &Ask::alone(&o, &room, stop, self.aur.iter().map(|p| &p.recipe)))?;
         let choices = self.choices.iter().filter(|c| p.repository.iter().any(|q| q.item.name == c.from[0].name) || p.aur.iter().any(|a| a.packages.iter().any(|q| q.0 == c.from[0].name))).cloned().collect();
         Ok(Plan { left: self.left.clone(), unchecked: self.unchecked.clone(), choices, ..p })
@@ -361,8 +362,8 @@ impl Plan {
         // What those need to run and was built as well comes along.
         let mut i = 0;
         while i < now.len() { for b in &built { if !now.iter().any(|n| std::ptr::eq(*n, *b)) && now[i].local.depends.iter().any(|d| b.local.serves(d)) { now.push(b); } } i += 1; }
-        // Nothing goes back to an older version.
-        now.retain(|b| l.iter().find(|l| l.name == b.local.name).is_none_or(|l| is_behind(&l.version, &b.local.version)));
+        // Nothing goes back to an older version on its own.
+        now.retain(|b| self.rebuild && self.why(b) == For::Asked || l.iter().find(|l| l.name == b.local.name).is_none_or(|l| is_behind(&l.version, &b.local.version)));
         // What isn't there yet, whether it's still to be built or couldn't be.
         let later: Vec<Local> = self.aur.iter().flat_map(|p| p.packages.iter().filter(|q| !built.iter().any(|b| b.local.name == q.0)).map(|q| p.recipe.info.as_local(&q.0))).collect();
         let keep = together(&now.iter().map(|b| &b.local).collect::<Vec<_>>(), &later, l);
@@ -373,13 +374,14 @@ impl Plan {
         let of = |i: &Item| [("name", (&i.name).into()), ("version", (&i.version).into())];
         let own = |v: &[String]| Json::List(v.iter().map(Json::from).collect());
         [
-            ("format", FORMAT.into()), ("vaur", self.vaur.into()), ("sandbox", self.sandbox.into()), ("asdeps", self.asdeps.into()), ("names", own(&self.names)), ("current", self.current.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()), ("mark", self.mark.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()),
+            ("format", FORMAT.into()), ("vaur", self.vaur.into()), ("sandbox", self.sandbox.into()), ("asdeps", self.asdeps.into()), ("rebuild", self.rebuild.into()), ("names", own(&self.names)), ("current", self.current.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()), ("mark", self.mark.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()),
             ("repository", self.repository.iter().map(|p| { let [n, v] = of(&p.item); [("repo", (&p.item.repo).into()), n, v, ("size", p.size.into()), ("for", p.why.name().into())].into() }).collect::<Vec<_>>().into()),
-            ("aur", self.aur.iter().map(|p| {
+            ("aur", self.aur.iter().enumerate().map(|(i, p)| {
                 let r = &p.recipe;
                 let (verdict, danger, why) = match &r.verdict { Verdict::Safe => ("safe", 0, ""), Verdict::Unsafe { danger, why } => ("unsafe", *danger, why.as_str()), Verdict::New => ("new", 0, ""), Verdict::Unknown => ("unknown", 0, "") };
                 [("base", (&r.base).into()), ("version", (&r.info.version).into()), ("moving", r.is_moving().into()), ("url", (&r.url).into()), ("commit", (&r.commit).into()), ("verdict", verdict.into()), ("danger", u64::from(danger).into()), ("reason", why.into()),
                     ("packages", p.packages.iter().map(|n| [("name", (&n.0).into()), ("for", n.1.name().into())].into()).collect::<Vec<_>>().into()),
+                    ("needs", others(&self.aur, i, &r.info.needs(&p.names())).into_iter().map(|n| Json::from(&self.aur[n].recipe.base)).collect::<Vec<_>>().into()),
                     ("files", r.files.iter().map(|f| [("path", (&f.path).into()), ("size", (f.bytes.len() as u64).into()), ("runs", f.runs.into())].into()).collect::<Vec<_>>().into())].into()
             }).collect::<Vec<_>>().into()),
             ("remove", self.remove.iter().map(|g| [("name", (&g.name).into()), ("version", (&g.version).into()), ("by", (&g.by).into())].into()).collect::<Vec<_>>().into()),
@@ -427,7 +429,7 @@ impl Plan {
         let item = |j: &Json, repo: &str| Item::read(&format!("{repo} {} {}", j.text("name")?, j.text("version")?));
         if j.number("format") != Some(FORMAT as f64) { return None; }
         Some(Plan {
-            vaur: j.is("vaur"), sandbox: j.is("sandbox"), asdeps: j.is("asdeps"),
+            vaur: j.is("vaur"), sandbox: j.is("sandbox"), asdeps: j.is("asdeps"), rebuild: j.is("rebuild"),
             mark: j.list("mark").iter().map(|c| item(c, "local")).collect::<Option<_>>()?,
             names: j.list("names").iter().map(|n| if let Json::Text(n) = n { is_name(n).then(|| n.clone()) } else { None }).collect::<Option<_>>()?,
             current: j.list("current").iter().map(|c| item(c, "local")).collect::<Option<_>>()?,
@@ -507,7 +509,7 @@ pub mod tests {
         two.recipe.verdict = Verdict::Unsafe { danger: 8, why: "it \"does\"\nthings".into() };
         two.recipe.files.push(recipe::File { path: "keys/pgp/a.asc".into(), bytes: vec![0, 255], runs: true });
         two.recipe.files.sort_by(|a, b| a.path.cmp(&b.path));
-        Plan { vaur: true, names: vec!["two".into(), "gtk3".into()], current: vec![item("local", "gtk3")], mark: vec![item("local", "gtk3")], left: vec![], unchecked: vec![], choices: vec![], asdeps: false, repository: vec![Package { item: item("extra", "lib"), size: 7, why: For::Needed }, Package { item: item("core", "gcc"), size: 9, why: For::Build }], aur: vec![part("tool", ""), two], remove: vec![Gone { name: "old".into(), version: "0-1".into(), by: "two".into() }], sandbox: true }
+        Plan { vaur: true, names: vec!["two".into(), "gtk3".into()], current: vec![item("local", "gtk3")], mark: vec![item("local", "gtk3")], left: vec![], unchecked: vec![], choices: vec![], asdeps: false, rebuild: true, repository: vec![Package { item: item("extra", "lib"), size: 7, why: For::Needed }, Package { item: item("core", "gcc"), size: 9, why: For::Build }], aur: vec![part("tool", ""), two], remove: vec![Gone { name: "old".into(), version: "0-1".into(), by: "two".into() }], sandbox: true }
     }
     #[test]
     fn it_comes_back_as_it_was() {
@@ -518,6 +520,8 @@ pub mod tests {
         assert_eq!((Plan::load(&d, None).unwrap(), Plan::load(&d, Some(&id)).unwrap()), (p.clone(), p.clone()));
         assert!(p.save(&d).is_err() && Plan::load(&d, Some("x")) == Err(Fail::Changed) && Plan::load(t.path(), None).is_err());
         assert_eq!(p.json().unwrap().number("download"), Some(16.0));
+        let q = Plan { aur: vec![part("tool", "\tdepends = two"), p.aur[1].clone(), part("app", "\tdepends = lib\n\tmakedepends = tool")], ..p.clone() };
+        assert_eq!(q.json().unwrap().list("aur").iter().map(|a| Json::List(a.list("needs").to_vec()).write()).collect::<Vec<_>>(), ["[\"two\"]", "[]", "[\"tool\"]"]);
         // Whatever is different, it isn't that one any more.
         let list = fs::read_to_string(d.join(LIST)).unwrap();
         let put = |f: &str, s: &[u8]| fs::write(d.join(f), s).unwrap();
@@ -570,5 +574,8 @@ pub mod tests {
         // Nothing is shut in, so what's needed for building has to be there.
         p.sandbox = false;
         assert_eq!((of(&p, 0, &[built(l("tool", "2-1", &[], &[], &[]))], &have), of(&p, 4, &v, &[l("more", "2-1", &[], &[], &[])])), ("tool".into(), "data lib".into()));
+        // Once more, whatever is there, but only what was asked for.
+        p.rebuild = true;
+        assert_eq!(of(&p, 4, &v, &[l("more", "3-1", &[], &[], &[]), l("data", "2-1", &[], &[], &[]), l("lib", "2-1", &[], &[], &[])]), "data more");
     }
 }

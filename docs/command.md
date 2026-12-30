@@ -19,6 +19,8 @@ simaur 先显示安装计划，然后询问一次。确认之后，它依次安�
 
 你指定的软件包会标记为单独指定安装，其他软件包标记为依赖。如果你指定的软件包已经作为依赖安装，simaur 只更改它的标记，因此它不会在构建完成后或者清理孤立软件包时被移除。更新软件包时，标记不变。
 
+使用 `--rebuild` 可以重新构建并安装已安装的 AUR 软件包，例如它使用的库更新之后。它只对你指定的 AUR 软件包有效，并且不比较版本，因此如果 AUR 中的版本较旧，也会安装较旧的版本。
+
 使用 `--asdeps` 可以把你指定的软件包也标记为依赖。这时，已安装的软件包保留原来的标记。
 
 名称也可以是软件包组，例如 `xorg-apps`。如果没有同名的软件包，但是软件库中有软件包提供这个名称，simaur 就安装提供它的软件包。
@@ -80,6 +82,12 @@ simaur install --from ./review
 ```bash
 plan=$(simaur fetch --json downgrade ./review) || exit
 simaur install --yes --from ./review --id "$(jq -r .id <<< "$plan")"
+```
+
+如果你只拒绝其中的一部分软件包，请使用 `--skip` 跳过它们。simaur 也会跳过需要它们的软件包，以及不再需要的依赖：
+
+```bash
+simaur install --from ./review --skip downgrade
 ```
 
 如果你希望审查时参考构建文件的修改历史，例如与已安装版本相比的改动，请同时使用 `--json` 和 `--history`。simaur 这时会下载完整的历史，因此需要更长的时间。
@@ -174,6 +182,7 @@ simaur install --yes --user shorin downgrade
 | `-y`, `--yes` | `install`、`update` | 不询问，直接安装 |
 | `-q`, `--quiet` | `install`、`update` | 将 pacman 和 makepkg 的输出写入日志 |
 | `--asdeps` | `install`、`plan`、`fetch` | 将指定的软件包标记为依赖，已安装的软件包保留原来的标记 |
+| `--rebuild` | `install`、`plan`、`fetch` | 重新构建已安装的 AUR 软件包 |
 | `-k`, `--keep-going` | `install`、`plan`、`fetch` | 跳过无法安装的软件包，继续处理其他软件包。`update` 始终如此 |
 | `--prefer 软件包` | `install`、`plan`、`fetch`、`update` | 有多个软件包提供同一个依赖时，选择这个软件包，可多次使用。没有用到时，它不起作用 |
 | `--aur 地址` | `install`、`plan`、`fetch`、`updates`、`update` | 使用这个 AUR 服务器，不能与 `--from` 一起使用 |
@@ -185,6 +194,7 @@ simaur install --yes --user shorin downgrade
 | `--sudo 程序` | `install`、`update` | 用于取得 root 权限的程序，默认为 `sudo` |
 | `--user 用户` | 全部 | 以 root 身份运行时，用于构建的用户 |
 | `--from 目录` | `install` | 安装 `simaur fetch` 保存的内容 |
+| `--skip 软件包` | `install` | 与 `--from` 一起使用，跳过这个 AUR 软件包，可多次使用 |
 | `--id 校验值` | `install` | 与 `--from` 一起使用，保存的内容有改动时停止 |
 | `--json` | `plan`、`fetch`、`updates` | 以 JSON 格式输出 |
 | `--history` | `plan`、`fetch` | 与 `--json` 一起使用，输出中包含构建文件的修改历史和 AUR 中的信息 |

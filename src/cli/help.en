@@ -12,6 +12,7 @@ Options:
   -y, --yes                      install without asking
   -q, --quiet                    write the output of pacman and makepkg to a log
       --asdeps                   mark the named packages as dependencies
+      --rebuild                  build AUR packages again that are installed already
   -k, --keep-going               leave out what can't be installed, and go on with the rest
       --prefer PACKAGE           take this one where several provide a dependency, may be repeated
       --aur ADDRESS              use another AUR, its address begins with https://
@@ -22,6 +23,7 @@ Options:
       --sandbox                  stop if there's no sandbox
       --sudo PROGRAM             the program to become root with, sudo by default
       --user USER                as root: the user to build as, a temporary one by default
+      --skip PACKAGE             with --from: leave out this AUR package, may be repeated
       --id ID                    with --from: stop if what was saved has changed
       --json                     print JSON, for plan, fetch and updates
       --history                  with --json, include the history of the build files

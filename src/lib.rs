@@ -46,6 +46,7 @@ pub struct Options {
     /** Recipes come from VAUR where that has found them harmless, and what it says about the others is told. Otherwise they all come from the AUR. */ pub vaur: bool,
     /** Builds are shut in. */ pub sandbox: bool,
     /** What was asked for is installed for others, as if it were a dependency. What's there already stays what it was. */ pub asdeps: bool,
+    /** Those from the AUR that are asked for are built and installed even if they're there already. */ pub rebuild: bool,
     /** What can't be installed is left out, and the rest is planned without it. */ pub partial: bool,
     /** Of several that provide what something else needs, these are taken, whatever pacman or the votes would say. */ pub prefer: Vec<String>,
     /** Recipes come with what they were before, and with all the AUR says about them. That's for whoever looks through them, and takes longer. */ pub history: bool,
@@ -55,7 +56,7 @@ pub struct Options {
 }
 impl Options {
     /// Shut in if that's possible here.
-    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, partial: false, prefer: vec![], history: false, keep_sources: false, theirs: String::new(), patience: Patience::default() } }
+    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, rebuild: false, partial: false, prefer: vec![], history: false, keep_sources: false, theirs: String::new(), patience: Patience::default() } }
     /// Builds go by what this file says about compiling and packing, which is read as makepkg reads `makepkg.conf`: `MAKEFLAGS`, `NINJAFLAGS`, `CFLAGS`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`, `LTOFLAGS`, `RUSTFLAGS`, `PACKAGER` and `OPTIONS`. Not for root, as it's run by bash.
     pub fn settings(&mut self, file: &std::path::Path, stop: &AtomicBool) -> Result<(), Fail> { self.theirs = jail::theirs(file, stop)?; Ok(()) }
 }
