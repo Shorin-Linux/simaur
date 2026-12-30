@@ -11,8 +11,6 @@ use std::process::Command;
 
 use simaur::Room;
 
-use super::words::tr;
-
 const HOME: &str = "/var/cache/simaur";
 const PASSWD: &CStr = c"/etc/passwd";
 /// Nobody has these for long, so one of them is free.
@@ -21,11 +19,11 @@ const FREE: std::ops::Range<u32> = 61184..65520;
 pub fn is_root() -> bool { unsafe { libc::geteuid() == 0 } }
 
 /// Whoever it's now. Where they work goes again at the end.
-pub struct User { uid: u32, pub room: Option<Room>, /** What's to be said about one who isn't known here. */ line: Option<String>, /** It sees that on its own by now. */ apart: bool }
+pub struct User { uid: u32, pub room: Option<Room>, /** Where the list with them in it is, which only root can change. */ list: Option<Room>, /** What's to be said about one who isn't known here. */ line: Option<String>, /** It sees that on its own by now. */ apart: bool }
 impl User {
     /// Becomes them, as long as this is the only thread.
     pub fn new(name: Option<&str>) -> Result<User, String> {
-        let known = name.map(|n| known(n).filter(|k| k.0 != 0).ok_or_else(|| tr!("用户 {n} 不存在，或者是 root。", "there's no user {n}, or it's root."))).transpose()?;
+        let known = name.map(|n| ordinary(n).ok_or_else(|| n.to_owned())).transpose()?;
         let io = |e: std::io::Error| format!("{HOME}: {e}");
         // SAFETY: only system calls, and nothing else runs yet.
         unsafe { libc::umask(0o022); }
@@ -36,8 +34,10 @@ impl User {
         let line = name.is_none().then(|| format!("simaur:x:{uid}:{gid}:simaur:{}:/usr/bin/nologin\n", room.path().display()));
         let n = CString::new(name.unwrap_or_default()).unwrap_or_default();
         // SAFETY: as before. What it could read before is still open to it afterwards, but not to those it starts.
-        let ok = unsafe { (if name.is_some() { libc::initgroups(n.as_ptr(), gid) } else { libc::setgroups(0, std::ptr::null()) }) == 0 && libc::setresgid(gid, gid, 0) == 0 && libc::setresuid(uid, uid, 0) == 0 && libc::prctl(libc::PR_SET_DUMPABLE, 1) == 0 };
-        if ok { Ok(User { uid, room: Some(room), line, apart: false }) } else { Err(std::io::Error::last_os_error().to_string()) }
+        let ok = unsafe { (if name.is_some() { libc::initgroups(n.as_ptr(), gid) } else { libc::setgroups(0, std::ptr::null()) }) == 0 && libc::setresgid(gid, gid, 0) == 0 && libc::setresuid(uid, uid, 0) == 0 && libc::prctl(libc::PR_SET_DUMPABLE, 1) == 0
+            // Some containers hand root's powers on to whatever is started, whoever that runs as.
+            && libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) == 0 };
+        if ok { Ok(User { uid, room: Some(room), list: None, line, apart: false }) } else { Err(std::io::Error::last_os_error().to_string()) }
     }
     /// Does this as root.
     pub fn as_root<T>(&self, f: impl FnOnce() -> T) -> T {
@@ -60,21 +60,28 @@ impl User {
         let Some(line) = self.line.clone() else { return };
         let now = fs::read_to_string("/etc/passwd").unwrap_or_default();
         if now.contains(&line) { return; }
-        let copy = Path::new(HOME).join(format!("passwd-{}", std::process::id()));
-        let from = CString::new(copy.to_string_lossy().as_bytes()).unwrap_or_default();
-        let apart = self.apart;
+        let (apart, old) = (self.apart, self.list.take());
+        let mut list = None;
         // SAFETY: only system calls, on texts that end where they should. Nothing is mounted unless nobody else would see it.
         self.apart = self.as_root(|| unsafe {
             if !apart && (libc::unshare(libc::CLONE_NEWNS) != 0 || libc::mount(c"none".as_ptr(), c"/".as_ptr(), std::ptr::null(), libc::MS_REC | libc::MS_PRIVATE, std::ptr::null()) != 0) { return false; }
-            if fs::write(&copy, format!("{}\n{line}", now.trim_end())).is_ok() { libc::mount(from.as_ptr(), PASSWD.as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null()); }
-            fs::remove_file(&copy).ok();
+            drop(old);
+            // It has to stay there: what has been deleted can't be mounted once more, which the sandbox does.
+            let Ok(room) = Room::new(Path::new(HOME)) else { return true };
+            let f = room.path().join("passwd");
+            let from = CString::new(f.to_string_lossy().as_bytes()).unwrap_or_default();
+            if fs::write(&f, format!("{}\n{line}", now.trim_end())).is_ok() { libc::mount(from.as_ptr(), PASSWD.as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null()); }
+            list = Some(room);
             true
         });
+        self.list = list;
         if !self.apart { self.line = None; }
     }
 }
-impl Drop for User { fn drop(&mut self) { let r = self.room.take(); self.as_root(|| { drop(r); fs::remove_dir(HOME).ok(); }); } }
+impl Drop for User { fn drop(&mut self) { let r = (self.room.take(), self.list.take()); self.as_root(|| { drop(r); fs::remove_dir(HOME).ok(); }); } }
 
+/// Not root by another name.
+pub fn ordinary(name: &str) -> Option<(u32, u32)> { known(name).filter(|k| k.0 != 0) }
 fn known(name: &str) -> Option<(u32, u32)> {
     let n = CString::new(name).ok()?;
     // SAFETY: what comes back is read before anybody asks again.

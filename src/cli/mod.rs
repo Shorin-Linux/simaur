@@ -69,6 +69,7 @@ impl Run {
         let me = std::env::current_exe().map_err(Fail::from)?;
         let root = user::is_root();
         if a.user.is_some() && !root { return Err(usage(tr!("只有以 root 身份运行时才能使用 --user。", "--user is only for root."))); }
+        if let Some(n) = a.user.as_ref().filter(|n| user::ordinary(n).is_none()) { return Err(usage(tr!("用户 {n} 不存在，或者是 root。", "there's no user {n}, or it's root."))); }
         let var = |k| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
         let cache = if root { "/var/cache/simaur".into() } else { var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache"))).ok_or_else(|| usage(tr!("未设置 HOME。", "HOME isn't set.")))?.join("simaur") };
         let log = if a.quiet { Some(log(&cache)?) } else { None };
@@ -79,7 +80,7 @@ impl Run {
     fn go(&mut self) -> Result<(), Over> {
         match self.a.what {
             What::Plan | What::Fetch => {
-                let p = self.for_json(|r| { r.shut_in()?; let p = simaur::plan(&r.a.names, &r.o, &STOP)?; if let Some(d) = &r.a.dir { r.rooted(|| p.save(d))?; } Ok(p) })?;
+                let p = self.for_json(|r| { r.shut_in()?; r.is_free()?; let p = simaur::plan(&r.a.names, &r.o, &STOP)?; if let Some(d) = &r.a.dir { r.rooted(|| p.save(d))?; } Ok(p) })?;
                 if self.a.json { put(&(p.json()?.write() + "\n")); } else { put(&words::plan(&p, colour())); self.warn_about(&p); if let Some(d) = &self.a.dir { done(&tr!("已保存到 {}", "saved to {}", d.display())); } }
                 Ok(())
             }
@@ -112,6 +113,8 @@ impl Run {
     /// Another program gets to know what went wrong the same way as all else.
     fn for_json<T>(&self, f: impl FnOnce(&Self) -> Result<T, Fail>) -> Result<T, Over> { f(self).map_err(|e| { if self.a.json { put(&(words::json(&e).write() + "\n")); } e.into() }) }
     fn shut_in(&self) -> Result<(), Fail> { if self.a.sandbox && !self.o.sandbox { Err(Fail::Sandbox) } else { Ok(()) } }
+    /// Whether what's to be saved has a place, before it's fetched.
+    fn is_free(&self) -> Result<(), Fail> { match &self.a.dir { Some(d) if self.rooted(|| fs::read_dir(d).is_ok_and(|mut l| l.next().is_some()) || d.is_file()) => Err(Fail::Other(tr!("{} 不是空目录。", "{} isn't an empty folder.", d.display()))), _ => Ok(()) } }
     fn rooted<T>(&self, f: impl FnOnce() -> T) -> T { match &self.user { Some(u) => u.as_root(f), None => f() } }
     fn show(&self, u: &Updates) {
         if u.list.is_empty() { note(&tr!("AUR 软件包均为最新版本。", "all AUR packages are up to date.")); } else { put(&words::updates(u, colour())); }

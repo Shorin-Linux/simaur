@@ -10,7 +10,7 @@ use crate::build::Built;
 use crate::check::{Item, is_name, is_sum};
 use crate::json::Json;
 use crate::pacman::{self, Local, clean, is_against, is_need};
-use crate::process::{Room, command};
+use crate::process::{Room, at, command};
 use crate::recipe::{self, Ask, Found, Recipe, Verdict, is_behind, is_commit};
 use crate::root::Action;
 use crate::{Fail, Options, fresh};
@@ -230,7 +230,7 @@ impl Plan {
     pub fn json(&self) -> Result<Json, Fail> { let Json::Map(mut m) = self.list() else { return Err(Fail::Changed) }; m.insert(1, ("id".into(), (&self.id()?).into())); m.insert(2, ("download".into(), self.download().into())); Ok(Json::Map(m)) }
     /// Puts all of it into a folder that's new or empty: each recipe in one called like it, and `plan.json`.
     pub fn save(&self, d: &Path) -> Result<(), Fail> {
-        fs::create_dir_all(d)?;
+        fs::create_dir_all(d).map_err(|e| at(d, e))?;
         if fs::read_dir(d)?.next().is_some() { return Err(std::io::Error::from_raw_os_error(libc::ENOTEMPTY).into()); }
         for p in &self.aur { fs::create_dir(d.join(&p.recipe.base))?; p.recipe.write(&d.join(&p.recipe.base))?; }
         Ok(fs::write(d.join(LIST), self.json()?.write() + "\n")?)
@@ -239,7 +239,7 @@ impl Plan {
     pub fn load(d: &Path, id: Option<&str>) -> Result<Plan, Fail> {
         use std::io::Read;
         let mut s = String::new();
-        fs::File::open(d.join(LIST))?.take(LONG).read_to_string(&mut s)?;
+        fs::File::open(d.join(LIST)).map_err(|e| at(&d.join(LIST), e))?.take(LONG).read_to_string(&mut s)?;
         let j = Json::read(&s).ok_or(Fail::Changed)?;
         let p = Self::read(&j, d).ok_or(Fail::Changed)?;
         let now = p.id()?;

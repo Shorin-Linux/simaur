@@ -354,6 +354,9 @@ const DAMAGED: &str = "invalid or corrupted package (checksum)";
 fn failed(out: &str, of: &dyn Fn(&str, &str) -> String) -> Fail {
     let alpm = |s: &str| out.contains(&of("libalpm", s));
     if alpm("unable to lock database") { return Fail::Locked; }
+    // In a chroot whose folder isn't a mount point pacman can't tell how much is free.
+    let root = of("libalpm", "could not determine root mount point %s\n");
+    if out.contains(root.replace("%s", "/").trim()) { return Fail::Other(root.replace("%s", "/").trim().into()); }
     if alpm("not enough free disk space") || out.contains(&of("libc", "No space left on device")) || out.contains(&of("libc", "Disk quota exceeded")) || ["Failure writing output to destination", "client returned ERROR on write", "Failed writing received data to disk"].iter().any(|s| out.contains(s)) { return Fail::Space; }
     if alpm("conflicting files") { return Fail::Files; }
     // The servers have a newer one by now than pacman's lists.
@@ -461,6 +464,7 @@ mod tests {
         let same = |_: &str, s: &str| s.to_owned();
         for (s, f) in [
             ("error: failed to synchronize all databases (unable to lock database)", Fail::Locked), ("error: Partition / too full: 9 blocks needed, 1 blocks free\nerror: failed to commit transaction (not enough free disk space)", Fail::Space),
+            ("error: could not determine root mount point /\nerror: not enough free disk space\nerror: failed to commit transaction (not enough free disk space)", Fail::Other("could not determine root mount point /".into())),
             ("error: failed to commit transaction (conflicting files)\nsimv: /usr/bin/simv exists in filesystem (owned by other)", Fail::Files), ("error: failed retrieving file 'x.pkg.tar.zst' from mirror : The requested URL returned error: 404\nerror: failed to commit transaction (failed to retrieve some files)", Fail::Outdated(vec![])),
             ("error: failed retrieving file 'x.pkg.tar.zst' from mirror : Could not resolve host: mirror\nerror: failed to commit transaction (failed to retrieve some files)", Fail::Offline), ("error: x: signature from \"A <a@b>\" is unknown trust\nerror: failed to commit transaction (invalid or corrupted package (PGP signature))", Fail::Outdated(vec![])), ("error: failed to commit transaction (invalid or corrupted package (checksum))", Fail::Other(DAMAGED.into())), ("a\nerror: what is this\nnothing done\n\n", Fail::Other("what is this".into())), ("a\n\n", Fail::Other("a".into())),
         ] { assert_eq!(failed(s, &same), f, "{s}"); }

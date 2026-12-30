@@ -135,16 +135,18 @@ pub fn said(c: &mut Command, stop: &AtomicBool, time: Duration, most: usize) -> 
 #[derive(Debug)]
 pub struct Room { path: PathBuf, /** Held as long as it's in use, wherever that is. */ _held: File }
 const ROOM: &str = "room-";
+/// Says where it was as well, but for a full disk, which is known by its number.
+pub fn at(p: &Path, e: io::Error) -> io::Error { if matches!(e.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT)) { e } else { io::Error::new(e.kind(), format!("{}: {e}", p.display())) } }
 impl Room {
     pub fn new(cache: &Path) -> io::Result<Room> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         static SWEPT: Once = Once::new();
-        fs::create_dir_all(cache)?;
+        fs::create_dir_all(cache).map_err(|e| at(cache, e))?;
         SWEPT.call_once(|| { sweep(cache); });
         loop {
             let path = cache.join(format!("{ROOM}{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
             // The cache may go just then, as it was empty.
-            match fs::DirBuilder::new().mode(0o700).create(&path) { Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue, Err(e) if e.kind() == io::ErrorKind::NotFound => { fs::create_dir_all(cache)?; continue } r => r? }
+            match fs::DirBuilder::new().mode(0o700).create(&path) { Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue, Err(e) if e.kind() == io::ErrorKind::NotFound => { fs::create_dir_all(cache)?; continue } r => r.map_err(|e| at(&path, e))? }
             // Somebody who sweeps may have taken it for one that was left behind.
             if let Some(_held) = hold(&path) && path.metadata().is_ok_and(|m| _held.metadata().is_ok_and(|n| m.ino() == n.ino())) { return Ok(Room { path, _held }); }
         }
