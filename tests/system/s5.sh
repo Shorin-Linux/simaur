@@ -15,7 +15,7 @@ aur <<'P'
 for n in ('z-one', 'z-was', 'z-is'): add(n, p(n, more={'z-one': 'depends=(o-dep)\nmakedepends=(o-build)', 'z-is': 'conflicts=(z-was)'}.get(n, '')))
 add('z-bad', p('z-bad', build='return 1')); add('z-on', p('z-on', more='depends=(z-bad)')); add('z-lie', "pkgname=z-lie\npkgver=1\npkgrel=1\narch=(any)\nlicense=(MIT)\npackage() { depends=(o-other); }\n", srcinfo="pkgbase = z-lie\n\tpkgver = 1\n\tpkgrel = 1\n\tarch = any\n\npkgname = z-lie\n")
 P
-I="simaur install --json --yes"; ALL="format installed current marked removed left failed log error"
+I="simaur install --json --yes"; ALL="format installed current unchecked marked removed left failed log error"
 echo "--- install"
 HAS="z-one o-one" j "what's there now, and what for" 0 "' '.join(j) == '$ALL' and sorted((i['name'], i['version'], i['for'], i.get('verdict')) for i in j['installed']) == [('o-dep', '1-1', 'needed', None), ('o-one', '1-1', 'asked', None), ('z-one', '1-1', 'asked', 'new')] and not j['left'] and not j['failed'] and j['error'] is None and j['log'] is None" $I z-one o-one
 is "all the rest is said elsewhere" "$(grep -o "=== Plan\|Finished making\|^installing o-one" /tmp/err | sort | xargs)" "=== Plan Finished making installing o-one"
