@@ -40,7 +40,7 @@
       "files": [{ "path": "PKGBUILD", "size": 1542, "runs": false }]
     }
   ],
-  "remove": [{ "name": "caffeine", "version": "2.9-1", "by": "caffeine-ng" }],
+  "remove": [{ "name": "caffeine", "version": "2.9-1", "by": "caffeine-ng", "automatic": false }],
   "left": [{ "name": "no-such-package", "error": { "kind": "missing", "names": ["no-such-package"] } }],
   "choices": [
     {
@@ -69,7 +69,7 @@
 | `mark` | `current` 中目前标记为依赖、将要标记为单独指定安装的软件包 |
 | `repository` | 要从软件库安装的软件包，`size` 是需要下载的字节数 |
 | `aur` | 要从 AUR 安装的软件包，按构建顺序排列，每一项是一个软件包基础 |
-| `remove` | 因为与 `by` 冲突而要移除的已安装软件包 |
+| `remove` | 因为与 `by` 冲突而要移除的已安装软件包。如果 `automatic` 为 `false`，请先让用户确认，然后在安装时使用 `--replace`。如果它为 `true`，`by` 在软件库中声明替代这个软件包，或者两者来自同一份构建文件 |
 | `left` | 使用 `--keep-going` 时跳过的软件包，`error` 的格式见[错误](#错误) |
 | `choices` | 可以由多个软件包提供的依赖。`by` 是需要它的软件包，如果它是你请求安装的名称，就是空字符串。`from` 的第一项是计划选用的软件包，其余的可以用 `--prefer` 选择。AUR 中的软件包 `repo` 为 `aur`，`votes` 是票数 |
 | `unchecked` | `current` 中由于无法连接 AUR 而未检查是否有新版本的软件包 |
@@ -153,6 +153,7 @@
 | `arch` | 不支持当前处理器架构的软件包 | 6 |
 | `conflict` | 互相冲突的两个软件包 | 6 |
 | `breaks` | 安装后依赖会被破坏的已安装软件包 | 6 |
+| `removes` | 需要移除其他软件包的软件包、要移除的已安装软件包。只在使用 `--yes` 时出现 | 16 |
 | `outdated` | 需要先更新的软件包，可能为空 | 13 |
 | `recipe` | 构建文件无效的软件包基础 | 15 |
 | `offline` | 空 | 7 |

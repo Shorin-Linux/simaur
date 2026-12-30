@@ -11,6 +11,7 @@ Usage:
 Options:
   -y, --yes                      install without asking
   -q, --quiet                    write the output of pacman and makepkg to a log
+      --replace                  with --yes: installed packages in conflict may be removed
       --asdeps                   mark the named packages as dependencies
       --rebuild                  build AUR packages again that are installed already
   -k, --keep-going               leave out what can't be installed, and go on with the rest
@@ -34,4 +35,4 @@ Exit codes:
   0 success  1 other error  2 usage  3 not agreed to  4 package not found  5 unsafe package
   6 dependencies or conflict  7 network  8 build failed  9 no root privileges  10 database locked
   11 disk full  12 differs from the plan  13 system update needed  14 no sandbox
-  15 invalid build files  130 cancelled
+  15 invalid build files  16 an installed package would be removed  130 cancelled

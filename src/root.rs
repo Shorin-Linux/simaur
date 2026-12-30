@@ -527,14 +527,14 @@ mod tests {
         for no in ["set PATH /tmp\nhello\n", "set LANG ../x\nhello\n", "set LANG $(id)\nhello\n", "get\n"] { assert_eq!(Input { bytes: no.into(), over: true }.hello(), None, "{no}"); }
         let item = |n: &str| Item { repo: "extra".into(), name: n.into(), version: "1-1".into() };
         let d = Item { repo: "local".into(), ..item("d") };
-        let a = Action { mark: vec![d], want: vec![(item("a"), Reason::Aside), (item("b"), Reason::Own)], files: vec![], plan: vec![item("a"), item("b")], gone: vec![Gone { name: "c".into(), version: "2".into(), by: "a".into() }] };
+        let a = Action { mark: vec![d], want: vec![(item("a"), Reason::Aside), (item("b"), Reason::Own)], files: vec![], plan: vec![item("a"), item("b")], gone: vec![Gone { name: "c".into(), version: "2".into(), by: "a".into(), automatic: false }] };
         let lines: Vec<String> = a.write().lines().filter(|l| *l != "go").map(str::to_owned).collect();
         assert_eq!(Job::read(&lines), Some(Job { mark: a.mark, want: a.want, files: vec![], plan: a.plan, gone: vec![Item { repo: "local".into(), name: "c".into(), version: "2".into() }] }));
         for f in [Fail::Locked, Fail::Space, Fail::Stopped, Fail::Changed, Fail::Offline, Fail::Files, Fail::Outdated(vec!["a".into(), "b".into()]), Fail::Breaks(vec!["a".into()]), Fail::Needs { what: "a>=1".into(), by: "b".into() }, Fail::Other("what is this".into()), Fail::Conflict("a".into(), "b".into())] { assert_eq!(said(&say_why(&f)), f); }
     }
     #[test]
     fn no_more_than_was_agreed_to() {
-        let far = |r: &str, l: pacman::Local| Far { item: Item { repo: r.into(), name: l.name.clone(), version: l.version.clone() }, file: String::new(), size: 0, local: l };
+        let far = |r: &str, l: pacman::Local| Far { item: Item { repo: r.into(), name: l.name.clone(), version: l.version.clone() }, file: String::new(), replaces: vec![], size: 0, local: l };
         let j = job("get\nwant own extra a 1-1\nplan extra a 1-1\nplan core b 1-1\ngone local old 1-1").unwrap();
         let (a, b) = (far("extra", l("a", "1-1", &["old"], &[], &[])), far("core", l("b", "1-1", &[], &[], &[])));
         let have = |v: &str| [l("old", v, &[], &[], &[])];

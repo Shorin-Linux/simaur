@@ -22,7 +22,7 @@ pub(crate) use tr;
 pub fn code(f: &Fail) -> u8 {
     match f {
         Fail::Missing(_) => 4, Fail::Unsafe(_) => 5, Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks(_) | Fail::Files => 6, Fail::Offline | Fail::Server(_) => 7, Fail::Build { .. } => 8,
-        Fail::Root => 9, Fail::Locked => 10, Fail::Space => 11, Fail::Changed => 12, Fail::Outdated(_) => 13, Fail::Sandbox => 14, Fail::Recipe(_) => 15, Fail::Stopped => 130, Fail::Many | Fail::Lost | Fail::Other(_) => 1,
+        Fail::Root => 9, Fail::Locked => 10, Fail::Space => 11, Fail::Changed => 12, Fail::Outdated(_) => 13, Fail::Sandbox => 14, Fail::Recipe(_) => 15, Fail::Removes { .. } => 16, Fail::Stopped => 130, Fail::Many | Fail::Lost | Fail::Other(_) => 1,
     }
 }
 pub fn json(f: &Fail) -> Json { [("format", 1u64.into()), ("error", f.json())].into() }
@@ -37,6 +37,7 @@ pub fn failed(f: &Fail) -> String {
         Fail::Arch(n) => tr!("{n} 不支持当前的处理器架构。", "{n} doesn't support this architecture."),
         Fail::Conflict(a, b) => tr!("{a} 与 {b} 冲突，不能同时安装。", "{a} and {b} are in conflict and can't be installed together."),
         Fail::Breaks(v) => tr!("安装会破坏以下已安装软件包的依赖：{}", "installing would break the dependencies of: {}", all(v)),
+        Fail::Removes { by, gone } => tr!("安装 {by} 需要移除已安装的 {}。使用 --replace 可以允许移除。", "installing {by} would remove {}, which is installed. Use --replace to allow that.", all(gone)),
         Fail::Outdated(_) => tr!("需要先更新系统，请运行 pacman -Syu。", "the system has to be updated first. Run pacman -Syu."),
         Fail::Recipe(b) => tr!("{b} 的构建文件无效。", "the build files of {b} are invalid."),
         Fail::Offline => tr!("网络连接失败。", "couldn't connect to the network."),
@@ -94,7 +95,7 @@ pub fn plan(p: &Plan, colour: bool) -> String {
     if !stay.is_empty() { s += &tr!("软件库（{}）：{}\n", "Repositories ({}): {}\n", stay.len(), stay.join("  ")); }
     if !go.is_empty() { s += &tr!("构建依赖，完成后移除（{}）：{}\n", "Build dependencies, removed afterwards ({}): {}\n", go.len(), go.join("  ")); }
     for c in &p.choices { s += &tr!("依赖 {} 由 {} 提供，其他可选软件包：{}\n", "Dependency {} is provided by {}, other packages that provide it: {}\n", c.need, c.from[0].name, c.from[1..].iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(" ")); }
-    for g in &p.remove { s += &tr!("移除：{}-{}（与 {} 冲突）\n", "Removed: {}-{} (in conflict with {})\n", g.name, g.version, g.by); }
+    for g in &p.remove { s += &if g.automatic { tr!("移除：{}-{}（由 {} 替代）\n", "Removed: {}-{} (replaced by {})\n", g.name, g.version, g.by) } else { tr!("移除：{}-{}（与 {} 冲突）\n", "Removed: {}-{} (in conflict with {})\n", g.name, g.version, g.by) }; }
     if p.download() > 0 { s += &tr!("下载大小：{}\n", "Download size: {}\n", size(p.download())); }
     if !p.current.is_empty() { s += &tr!("已安装，无需更新：{}\n", "Installed and up to date: {}\n", names(&p.current)); }
     for (n, why) in &p.left { s += &tr!("跳过：{n}（{}）\n", "Left out: {n} ({})\n", failed(why).trim_end_matches(['。', '.'])); }

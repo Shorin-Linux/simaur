@@ -69,17 +69,17 @@ fn said(args: &[&str], more: &[String]) -> Result<String, String> {
 
 /// A package from a repository that would be installed: which one, how much of it has to be downloaded, and as what it would be there.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Far { pub item: Item, pub size: u64, pub file: String, pub local: Local }
+pub struct Far { pub item: Item, pub size: u64, pub file: String, pub local: Local, /** Whose place it takes when the system is updated. */ pub replaces: Vec<String> }
 /// What `pacman -S` would install for these, each as `name`, `repo/name` or what something else needs.
 pub fn plan(targets: &[String]) -> Result<Vec<Far>, Fail> { if targets.is_empty() { Ok(vec![]) } else { plan_by("-Sp", targets) } }
 /// The same for files, with `-Up`.
-pub fn plan_by(how: &str, what: &[String]) -> Result<Vec<Far>, Fail> { planned(&said(&[how, "--print-format", "%r|%n|%v|%s|%f|%H|%P|%D"], what).map_err(|e| failed(&e))?).ok_or_else(|| Fail::Other(format!("pacman {how}"))) }
+pub fn plan_by(how: &str, what: &[String]) -> Result<Vec<Far>, Fail> { planned(&said(&[how, "--print-format", "%r|%n|%v|%s|%f|%H|%P|%D|%R"], what).map_err(|e| failed(&e))?).ok_or_else(|| Fail::Other(format!("pacman {how}"))) }
 fn planned(s: &str) -> Option<Vec<Far>> {
     s.lines().filter(|l| l.contains('|')).map(|l| {
-        let [repo, name, version, size, file, conflicts, provides, depends] = l.split('|').collect::<Vec<_>>()[..] else { return None };
+        let [repo, name, version, size, file, conflicts, provides, depends, replaces] = l.split('|').collect::<Vec<_>>()[..] else { return None };
         let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         let item = Item::read(&format!("{repo} {name} {version}"))?;
-        Some(Far { size: size.parse().unwrap_or(0), file: file.into(), local: Local { name: name.into(), version: version.into(), conflicts: words(conflicts), provides: words(provides), depends: words(depends) }, item })
+        Some(Far { size: size.parse().unwrap_or(0), file: file.into(), local: Local { name: name.into(), version: version.into(), conflicts: words(conflicts), provides: words(provides), depends: words(depends) }, replaces: words(replaces), item })
     }).collect()
 }
 /// Which of these needs a repository serves, and which none does. The name of a package is one, and a group's.
@@ -184,11 +184,11 @@ pub mod tests {
     #[test]
     fn plans() {
         let have = [l("nss", "3.1-1", &[], &[], &[]), l("pulseaudio", "17-1", &[], &[], &[]), l("jack", "1-1", &["pipewire-pulse"], &[], &[]), l("simv", "0.1-1", &["simv"], &["simv"], &[])];
-        let p = planned("extra|nss|3.2-1|1000|nss.zst|||glibc  zlib>=1\nextra|pipewire-pulse|1:1.6-1|500|p.zst|pulseaudio|pulse-native-provider|\n").unwrap();
-        assert_eq!((p.len(), p[0].size, p[0].local.depends.len()), (2, 1000, 2));
+        let p = planned("extra|nss|3.2-1|1000|nss.zst|||glibc  zlib>=1|\nextra|pipewire-pulse|1:1.6-1|500|p.zst|pulseaudio|pulse-native-provider||pulseaudio  pulseaudio-x<2\n").unwrap();
+        assert_eq!((p.len(), p[0].size, p[0].local.depends.len(), p[0].replaces.len(), p[1].replaces.len()), (2, 1000, 2, 0, 2));
         let new: Vec<Local> = p.into_iter().map(|p| p.local).collect();
         assert_eq!(conflicts(&new, &have).into_iter().map(|c| (c.0.name, c.1)).collect::<Vec<_>>(), [("jack".to_owned(), "pipewire-pulse".to_owned()), ("pulseaudio".into(), "pipewire-pulse".into())]);
-        assert_eq!((planned("extra|a b|1|1|f|||\n"), planned("")), (None, Some(vec![])));
+        assert_eq!((planned("extra|a b|1|1|f||||\n"), planned("")), (None, Some(vec![])));
     }
     #[test]
     fn what_would_not_work_any_more() {

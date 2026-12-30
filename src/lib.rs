@@ -51,6 +51,7 @@ pub struct Options {
     /** What was asked for is installed for others, as if it were a dependency. What's there already stays what it was. */ pub asdeps: bool,
     /** Those from the AUR that are asked for are built and installed even if they're there already. */ pub rebuild: bool,
     /** What can't be installed is left out, and the rest is planned without it. */ pub partial: bool,
+    /** Nothing that's installed goes because a new one can't be there together with it. That's `Removes` then, but for what's [`Gone::automatic`]. */ pub keeps: bool,
     /** Of several that provide what something else needs, these are taken, whatever pacman or the votes would say. */ pub prefer: Vec<String>,
     /** Recipes come with what they were before, and with all the AUR says about them. That's for whoever looks through them, and takes longer. */ pub history: bool,
     /** What's fetched for a build stays in the cache for the next one of the same recipe. */ pub keep_sources: bool,
@@ -59,7 +60,7 @@ pub struct Options {
 }
 impl Options {
     /// Shut in if that's possible here.
-    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { notes: cache.join("made"), cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, rebuild: false, partial: false, prefer: vec![], history: false, keep_sources: false, theirs: String::new(), patience: Patience::default() } }
+    pub fn new(cache: PathBuf) -> Self { let sandbox = jail::works(&cache); Options { notes: cache.join("made"), cache, aur: recipe::AUR.into(), vaur: true, sandbox, asdeps: false, rebuild: false, partial: false, keeps: false, prefer: vec![], history: false, keep_sources: false, theirs: String::new(), patience: Patience::default() } }
     /// Builds go by what this file says about compiling and packing, which is read as makepkg reads `makepkg.conf`: `MAKEFLAGS`, `NINJAFLAGS`, `CFLAGS`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`, `LTOFLAGS`, `RUSTFLAGS`, `PACKAGER` and `OPTIONS`. Not for root, as it's run by bash.
     pub fn settings(&mut self, file: &std::path::Path, stop: &AtomicBool) -> Result<(), Fail> { self.theirs = jail::theirs(file, stop)?; Ok(()) }
 }
@@ -73,6 +74,7 @@ pub enum Fail {
     /** It isn't for this processor. */ Arch(String),
     /** These two can't be there together. */ Conflict(String, String),
     /** Installed packages that wouldn't work any more. */ Breaks(Vec<String>),
+    /** Installed packages that would have to go for `by`, see [`Options::keeps`]. */ Removes { by: String, gone: Vec<String> },
     /** The whole system has to be updated first. These would be updated on their own otherwise, or pacman has no lists yet or old ones. */ Outdated(Vec<String>),
     /** A recipe that can't be read. */ Recipe(String),
     /** Nobody can be reached. */ Offline,
@@ -94,7 +96,7 @@ impl Fail {
         fn all(v: &[String]) -> Vec<&str> { v.iter().map(String::as_str).collect() }
         match self {
             Fail::Missing(v) => ("missing", all(v)), Fail::Needs { what, by } => ("needs", vec![what, by]), Fail::Cycle(v) => ("cycle", all(v)), Fail::Arch(n) => ("arch", vec![n]), Fail::Conflict(a, b) => ("conflict", vec![a, b]),
-            Fail::Breaks(v) => ("breaks", all(v)), Fail::Outdated(v) => ("outdated", all(v)), Fail::Recipe(b) => ("recipe", vec![b]), Fail::Offline => ("offline", vec![]), Fail::Server(s) => ("server", vec![s]), Fail::Build { base, .. } => ("build", vec![base]),
+            Fail::Breaks(v) => ("breaks", all(v)), Fail::Removes { by, gone } => ("removes", std::iter::once(by.as_str()).chain(all(gone)).collect()), Fail::Outdated(v) => ("outdated", all(v)), Fail::Recipe(b) => ("recipe", vec![b]), Fail::Offline => ("offline", vec![]), Fail::Server(s) => ("server", vec![s]), Fail::Build { base, .. } => ("build", vec![base]),
             Fail::Sandbox => ("sandbox", vec![]), Fail::Unsafe(v) => ("unsafe", all(v)), Fail::Many => ("many", vec![]), Fail::Changed => ("changed", vec![]), Fail::Files => ("files", vec![]), Fail::Root => ("root", vec![]), Fail::Lost => ("lost", vec![]), Fail::Locked => ("locked", vec![]), Fail::Space => ("space", vec![]), Fail::Stopped => ("stopped", vec![]), Fail::Other(s) => ("other", vec![s]),
         }
     }

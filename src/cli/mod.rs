@@ -84,6 +84,8 @@ impl Run {
         let mut o = Options::new(user.as_ref().and_then(|u| Some(u.room.as_ref()?.path().to_owned())).unwrap_or(cache));
         (o.asdeps, o.partial, o.history, o.rebuild, o.prefer) = (a.asdeps, a.partial, a.history, a.rebuild, a.prefer.clone());
         (o.vaur, o.keep_sources, o.notes) = (!a.no_vaur, a.keep_sources, notes);
+        // Whoever isn't asked has to have said it before.
+        o.keeps = a.yes && !a.replace;
         if let Some(u) = &a.aur { o.aur = u.clone(); }
         if let Some(p) = &a.conf { o.settings(p, &STOP).map_err(|f| if f == Fail::Stopped { f.into() } else { usage(tr!("无法读取 {}，或者它的内容无效。", "{} can't be read, or it isn't valid.", p.display())) })?; }
         Ok(Run { a, o, user, me, log })
@@ -128,6 +130,7 @@ impl Run {
                 let p = match self.a.dir.clone() { Some(d) => self.skipped(self.rooted(|| Plan::load(&d, self.a.id.as_deref()))?)?, None => simaur::plan(&self.a.names, &self.o, &STOP)? };
                 if !p.aur.is_empty() && p.sandbox && !self.o.sandbox { return Err(Fail::Sandbox.into()); }
                 if !p.aur.is_empty() && self.a.sandbox && !p.sandbox { wrong(&tr!("安装计划不使用沙盒，请重新运行 simaur fetch。", "this was planned without a sandbox. Run simaur fetch again.")); return Err(Over(code(&Fail::Sandbox))); }
+                if self.o.keeps && let Some(why) = p.unasked() { return Err(why.into()); }
                 if !self.a.partial { return self.go_on(&p); }
                 let mut p = p;
                 let r = self.partly(&mut p);

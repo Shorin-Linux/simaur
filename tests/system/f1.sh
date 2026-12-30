@@ -9,7 +9,7 @@ SAYS="f-gone" NOT=f-gone t "deleted from the server" 4 $I f-gone
 SAYS="f-renamed" t "called otherwise by now" 4 $I f-renamed
 NOT=f-fail HAS=f-new SAYS="failed to build f-fail" t "one fails, others go on" 8 $I f-fail f-new
 NOT="f-needs-fail f-fail" SAYS="didn't build f-needs-fail" t "needs one that fails" 8 $I f-needs-fail
-pacman -Q f-old > /dev/null 2>&1; HAS=f-old t "old" 0 $I f-old; HAS=f-conf SAYS="Removed: f-old" t "in conflict with an installed one" 0 $I f-conf
+pacman -Q f-old > /dev/null 2>&1; HAS=f-old t "old" 0 $I f-old; HAS=f-conf SAYS="Removed: f-old" t "in conflict with an installed one" 0 $I --replace f-conf
 SAYS="conflict" t "two asked for in conflict" 6 $I f-against f-old f-conf
 SAYS="f-dep" HAS=f-lib NOT=f-breaks t "would break another" 6 $I f-breaks
 SAYS="exist in the system" NOT=f-files t "files of somebody else" 6 $I f-files

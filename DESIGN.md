@@ -55,6 +55,7 @@ root.end();
 
 - `Options`：缓存目录，AUR 的地址，是否使用 VAUR，是否使用沙盒。AUR 的地址只能以 `https://` 开头，因为构建文件的完整性依赖于连接。`Options::new` 会检查沙盒是否可用。
 - `Plan`：`names`（请求的名称）、`current`（已安装且无需更新）、`repository`（软件库中的软件包）、`aur`（按构建顺序排列的构建文件和软件包）、`remove`（因冲突而移除）。每个软件包都标明用途：`Asked`（请求安装）、`Needed`（运行时依赖）、`Build`（仅用于构建）。
+- `Options::keeps`、`Plan::unasked`：默认情况下计划只列出要移除的已安装软件包，由调用者决定。如果没有人能看到计划，调用者可以设置 `keeps`，这时需要移除其他软件包的软件包无法安装，原因是 `Fail::Removes`。`Gone::automatic` 标明 pacman 更新系统时也会移除的软件包，它们不受影响。
 - `Plan::save`、`Plan::load`：把计划和构建文件写入目录，以及重新读取。`Plan::id` 是全部内容的校验值，任何一个字节不同，校验值就不同。
 - `Action`：一次 pacman 安装，包含软件包和安装原因、允许安装的全部内容、允许移除的软件包。必须同时安装的软件包在同一个 `Action` 中，例如互相依赖或者以精确版本互相绑定的软件包。自带 root 程序的调用者可以自己执行它，不使用 `Root`。
 - `Options::partial`：无法安装的软件包和需要它的软件包放入 `Plan::left`，其余的照常制定计划。更新时始终如此。
@@ -98,6 +99,7 @@ simaur update                     更新 AUR 软件包
 | `-k, --keep-going` | 跳过无法安装的软件包，继续处理其他软件包 |
 | `--rebuild` | 重新构建已安装的 AUR 软件包 |
 | `-y, --yes` | 不询问 |
+| `--replace` | 与 `--yes` 一起使用，允许移除有冲突的已安装软件包 |
 | `-q, --quiet` | pacman 和 makepkg 的输出写入日志 |
 | `--json` | 以 JSON 输出（`plan`、`fetch`、`updates`） |
 | `--history` | JSON 中包含构建文件的修改历史 |

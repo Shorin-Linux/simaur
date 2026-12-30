@@ -11,12 +11,12 @@ use crate::build::Built;
 use crate::check::{Item, is_name, is_sum};
 use crate::json::Json;
 use crate::notes::is_newer;
-use crate::pacman::{self, Local, clean, is_against, is_need};
+use crate::pacman::{self, Local, clean, is_against, is_need, noted};
 use crate::process::{Room, at, command};
 use crate::recipe::{self, Ask, Found, Recipe, is_behind, is_commit};
 use crate::root::{Action, Reason};
 use crate::vaur::Verdict;
-use crate::versions::wish;
+use crate::versions::{fits, wish};
 use crate::{Fail, Options, fresh};
 
 /// As many recipes may belong to one plan.
@@ -43,7 +43,7 @@ pub struct Part { pub recipe: Recipe, pub packages: Vec<(String, For)> }
 impl Part { pub(crate) fn names(&self) -> Vec<&str> { self.packages.iter().map(|p| p.0.as_str()).collect() } }
 /// An installed one that goes, as it can't be there together with a new one.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Gone { pub name: String, pub version: String, pub by: String }
+pub struct Gone { pub name: String, pub version: String, pub by: String, /** pacman would do the same without asking when it updates the system, as a repository says that `by` takes its place, or both are from the same recipe. */ pub automatic: bool }
 
 /// Something that's needed and that several provide. The first of them was taken, and [`Options::prefer`] takes another one.
 #[derive(Clone, PartialEq, Debug)]
@@ -172,7 +172,7 @@ fn planned(w: Wish, ask: &Ask) -> Result<Plan, Fail> {
     }
 }
 /// Whether it may be fine without some of them. The rest is wrong with all of them.
-fn is_about_some(f: &Fail) -> bool { match f { Fail::Missing(_) | Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks(_) | Fail::Recipe(_) => true, Fail::Outdated(v) => !v.is_empty(), _ => false } }
+fn is_about_some(f: &Fail) -> bool { match f { Fail::Missing(_) | Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks(_) | Fail::Removes { .. } | Fail::Recipe(_) => true, Fail::Outdated(v) => !v.is_empty(), _ => false } }
 /// Adds as many of `v` as go together with those before them, looking at half of them at a time.
 fn fill<P>(kept: &mut Vec<String>, v: &[String], best: &mut P, left: &mut Vec<(String, Fail)>, f: &mut dyn FnMut(&[String]) -> Result<P, No>) -> Result<(), Fail> {
     let all = [&kept[..], v].concat();
@@ -278,6 +278,7 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     };
     p.repository = all.iter().map(|f| Package { item: f.item.clone(), size: f.size, why: if is_own(f) { For::Asked } else if run.iter().any(|r| r.item.name == f.item.name) { For::Needed } else { For::Build } }).collect();
     let half: Vec<String> = all.iter().filter(|f| have(&f.item.name).is_some_and(|l| l.version != f.item.version)).map(|f| f.item.name.clone()).collect();
+    let instead: Vec<(String, Vec<String>)> = all.iter().filter(|f| !f.replaces.is_empty()).map(|f| (f.item.name.clone(), f.replaces.clone())).collect();
     let new: Vec<Local> = all.into_iter().map(|f| f.local).chain(p.aur.iter().flat_map(|p| p.packages.iter().filter(|n| !ask.o.sandbox || n.1 != For::Build).map(|n| p.recipe.info.as_local(&n.0)))).collect();
     // Because of whom one of the new ones comes: the recipes it's from, or that need it.
     let blame = |why: Fail, names: &[&str]| {
@@ -303,10 +304,16 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
         let names: Vec<&str> = l.iter().filter(|o| lost.iter().any(|d| o.serves(d))).filter_map(by).collect();
         return Err(blame(Fail::Breaks(broken), &names));
     }
-    p.remove = gone.into_iter().map(|(l, by)| Gone { name: l.name, version: l.version, by }).collect();
+    let recipe = |n: &str| p.aur.iter().find(|a| a.packages.iter().any(|q| q.0 == n)).map(|a| a.recipe.base.as_str());
+    let takes = |n: &str, l: &Local| instead.iter().any(|i| i.0 == n && i.1.iter().any(|r| fits(&l.name, &l.version, &[], r))) || recipe(n).is_some_and(|b| noted(&l.name, &l.version, "BASE").as_deref() == Some(b)) && pacman::foreign().contains(&l.name);
+    let remove: Vec<Gone> = gone.into_iter().map(|(l, by)| { let own = new.iter().find(|n| is_against(n, &l) && takes(&n.name, &l)); Gone { automatic: own.is_some(), by: own.map_or(by, |n| n.name.clone()), name: l.name, version: l.version } }).collect();
+    if ask.o.keeps && let Some(why) = unasked(&remove) { let Fail::Removes { by, .. } = &why else { return Err(why.into()) }; let by = by.clone(); return Err(blame(why, &[&by])); }
+    p.remove = remove;
     if !p.asdeps { p.mark = p.current.iter().filter(|c| l.iter().any(|l| l.name == c.name && pacman::is_for_others(l))).cloned().collect(); }
     Ok(p)
 }
+/// Which of these can't go without somebody having said so.
+pub fn unasked(v: &[Gone]) -> Option<Fail> { let by = &v.iter().find(|g| !g.automatic)?.by; Some(Fail::Removes { by: by.clone(), gone: v.iter().filter(|g| !g.automatic && g.by == *by).map(|g| g.name.clone()).collect() }) }
 /// What pacman would install for all these. `picks` are what's to be taken for something that's needed.
 fn with(targets: &[String], more: &[String], picks: &[(String, String)]) -> Result<Vec<pacman::Far>, Fail> {
     if targets.is_empty() && more.is_empty() { return Ok(vec![]); }
@@ -356,6 +363,8 @@ impl Plan {
         self.mark.iter().all(|m| has(&m.name).is_some()) && self.repository.iter().filter(|p| p.why == For::Asked).all(|p| has(&p.item.name).is_some())
             && self.aur.iter().all(|p| p.packages.iter().filter(|n| n.1 == For::Asked).all(|n| has(&n.0).is_some_and(|l| !self.rebuild && !p.recipe.is_moving() && !is_behind(&l.version, &p.recipe.info.version))))
     }
+    /// Why it can't be done if nothing that's installed may go for a new one, but for what pacman itself would replace: see [`Options::keeps`].
+    pub fn unasked(&self) -> Option<Fail> { unasked(&self.remove) }
     /// How much there is to download from pacman's repositories.
     pub fn download(&self) -> u64 { self.repository.iter().map(|p| p.size).sum() }
     /// The same without what these recipes make and what was asked for and needs that. Nobody is asked for anything, and there's nothing in it that isn't in this one. That's `Changed` if it can't be so any more.
@@ -427,7 +436,7 @@ impl Plan {
                     ("needs", others(&self.aur, i, &r.info.needs(&p.names())).into_iter().map(|n| Json::from(&self.aur[n].recipe.base)).collect::<Vec<_>>().into()),
                     ("files", r.files.iter().map(|f| [("path", (&f.path).into()), ("size", (f.bytes.len() as u64).into()), ("runs", f.runs.into())].into()).collect::<Vec<_>>().into())].into()
             }).collect::<Vec<_>>().into()),
-            ("remove", self.remove.iter().map(|g| [("name", (&g.name).into()), ("version", (&g.version).into()), ("by", (&g.by).into())].into()).collect::<Vec<_>>().into()),
+            ("remove", self.remove.iter().map(|g| [("name", (&g.name).into()), ("version", (&g.version).into()), ("by", (&g.by).into()), ("automatic", g.automatic.into())].into()).collect::<Vec<_>>().into()),
         ].into()
     }
     /// Stands for all of it, with every byte of every file.
@@ -485,7 +494,7 @@ impl Plan {
                 Some(Part { recipe, packages })
             }).collect::<Option<_>>()?,
             left: vec![], unchecked: vec![], choices: vec![],
-            remove: j.list("remove").iter().map(|g| { let i = item(g, "local")?; Some(Gone { name: i.name, version: i.version, by: g.text("by")?.into() }) }).collect::<Option<_>>()?,
+            remove: j.list("remove").iter().map(|g| { let i = item(g, "local")?; Some(Gone { name: i.name, version: i.version, by: g.text("by")?.into(), automatic: g.is("automatic") }) }).collect::<Option<_>>()?,
         })
     }
 }
@@ -525,7 +534,7 @@ pub mod tests {
     }
     #[test]
     fn where_something_else_would_do() {
-        let far = |name: &str, depends: &[&str], provides: &[&str]| pacman::Far { item: Item { repo: "extra".into(), name: name.into(), version: "1".into() }, size: 0, file: String::new(), local: l(name, "1", &[], provides, depends) };
+        let far = |name: &str, depends: &[&str], provides: &[&str]| pacman::Far { item: Item { repo: "extra".into(), name: name.into(), version: "1".into() }, size: 0, file: String::new(), replaces: vec![], local: l(name, "1", &[], provides, depends) };
         let offers: Vec<(String, Local)> = [("extra", "java11", "java=11"), ("extra", "java17", "java=17"), ("own", "java17", "java=17"), ("own", "java21", "java=21"), ("extra", "one", "only")].iter().map(|o| (o.0.to_owned(), l(o.1, "1", &[], &[o.2], &[]))).collect();
         let of = |v: &[pacman::Far], more: &[(&str, &str)], have: &[Local]| choices(v, more.iter().map(|m| (m.0.into(), m.1.into())).collect(), have, &offers).iter().map(|c| format!("{} {}: {}", c.need, c.by, c.from.iter().map(|o| format!("{}/{}", o.repo, o.name)).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>().join(", ");
         let v = [far("app", &["java>=17", "one", "only"], &[]), far("java17", &[], &["java=17"]), far("one", &[], &["only"])];
@@ -552,7 +561,7 @@ pub mod tests {
         two.recipe.verdict = Verdict::Unsafe { danger: 8, why: "it \"does\"\nthings".into() };
         two.recipe.files.push(recipe::File { path: "keys/pgp/a.asc".into(), bytes: vec![0, 255], runs: true });
         two.recipe.files.sort_by(|a, b| a.path.cmp(&b.path));
-        Plan { vaur: true, names: vec!["two".into(), "gtk3".into()], current: vec![item("local", "gtk3")], mark: vec![item("local", "gtk3")], left: vec![], unchecked: vec![], choices: vec![], asdeps: false, rebuild: true, repository: vec![Package { item: item("extra", "lib"), size: 7, why: For::Needed }, Package { item: item("core", "gcc"), size: 9, why: For::Build }], aur: vec![part("tool", ""), two], remove: vec![Gone { name: "old".into(), version: "0-1".into(), by: "two".into() }], sandbox: true }
+        Plan { vaur: true, names: vec!["two".into(), "gtk3".into()], current: vec![item("local", "gtk3")], mark: vec![item("local", "gtk3")], left: vec![], unchecked: vec![], choices: vec![], asdeps: false, rebuild: true, repository: vec![Package { item: item("extra", "lib"), size: 7, why: For::Needed }, Package { item: item("core", "gcc"), size: 9, why: For::Build }], aur: vec![part("tool", ""), two], remove: vec![Gone { name: "old".into(), version: "0-1".into(), by: "two".into(), automatic: false }], sandbox: true }
     }
     #[test]
     fn it_comes_back_as_it_was() {
@@ -574,7 +583,7 @@ pub mod tests {
             assert_eq!(Plan::load(&d, None), Err(Fail::Changed), "{f}");
             match old { Some(o) => put(f, &o), None => fs::remove_file(d.join(f)).unwrap() }
         }
-        for (a, b) in [("\"asked\"", "\"build\""), ("\"unsafe\"", "\"safe\""), ("\"lib\"", "\"evil\""), ("\"two-more\"", "\"x\""), ("\"base\":\"two\"", "\"base\":\"../two\""), ("\"format\":1", "\"format\":2"), ("{", "")] { assert!(list.contains(a)); put(LIST, list.replacen(a, b, 1).as_bytes()); assert_eq!(Plan::load(&d, None), Err(Fail::Changed), "{a}"); }
+        for (a, b) in [("\"asked\"", "\"build\""), ("\"unsafe\"", "\"safe\""), ("\"lib\"", "\"evil\""), ("\"two-more\"", "\"x\""), ("\"base\":\"two\"", "\"base\":\"../two\""), ("\"format\":1", "\"format\":2"), ("\"automatic\":false", "\"automatic\":true"), ("{", "")] { assert!(list.contains(a)); put(LIST, list.replacen(a, b, 1).as_bytes()); assert_eq!(Plan::load(&d, None), Err(Fail::Changed), "{a}"); }
         put(LIST, list.as_bytes());
         assert!(Plan::load(&d, None).is_ok());
     }
