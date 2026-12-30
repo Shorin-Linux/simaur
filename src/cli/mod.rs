@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use simaur::{Built, Fail, Options, Plan, Root, Step, Updates, Verdict};
+use simaur::{Built, Fail, MANY, Options, Plan, Root, Step, Updates, Verdict};
 
 use args::{Args, What};
 use user::User;
@@ -24,6 +24,8 @@ const USAGE: u8 = 2;
 const REFUSED: u8 = 3;
 const UNSAFE: u8 = 5;
 const STOPPED: u8 = 130;
+/// After these nothing else is tried: nobody agreed, or it'd be the same again.
+const ENDS: [u8; 6] = [REFUSED, 9, 10, 11, 14, STOPPED];
 /// As many logs are kept.
 const LOGS: usize = 10;
 
@@ -100,18 +102,35 @@ impl Run {
                 self.shut_in()?;
                 let u = simaur::updates(&self.o, &STOP)?;
                 self.show(&u);
-                let names: Vec<String> = u.list.iter().filter(|u| !u.ignored).map(|u| u.name.clone()).collect();
-                if names.is_empty() { return Ok(()); }
-                let p = u.plan(&names, &self.o, &STOP)?;
-                self.partly(p)
+                let mut rest: Vec<(&str, &str)> = u.list.iter().filter(|u| !u.ignored).map(|u| (u.name.as_str(), u.old.as_str())).collect();
+                let (mut many, mut left, mut end) = (MANY, vec![], Ok(()));
+                // As many of them at once as one plan can hold with all they need.
+                while !rest.is_empty() {
+                    let now = rest.len().min(many);
+                    let mut p = match u.plan(&rest[..now].iter().map(|n| n.0.to_owned()).collect::<Vec<_>>(), &self.o, &STOP) { Err(Fail::Many) if now > 1 => { many = now / 2; continue; } p => p? };
+                    rest.drain(..now);
+                    let r = self.partly(&mut p);
+                    left.append(&mut p.left);
+                    if let Err(Over(n)) = &r && ENDS.contains(n) { return r; }
+                    end = end.and(r);
+                    // Another one may have needed some of these.
+                    let has = simaur::locals();
+                    let is_old = |n: &str, old: &str| has.iter().any(|l| l.name == n && l.version == old);
+                    rest.retain(|n| is_old(n.0, n.1));
+                    left.retain(|l| u.list.iter().any(|u| u.name == l.0 && is_old(&u.name, &u.old)));
+                }
+                self.say_left(&left, end)
             }
             _ => {
                 self.shut_in()?;
                 let p = match self.a.dir.clone() { Some(d) => self.skipped(self.rooted(|| Plan::load(&d, self.a.id.as_deref()))?)?, None => simaur::plan(&self.a.names, &self.o, &STOP)? };
                 if !p.aur.is_empty() && p.sandbox && !self.o.sandbox { return Err(Fail::Sandbox.into()); }
                 if !p.aur.is_empty() && self.a.sandbox && !p.sandbox { wrong(&tr!("安装计划不使用沙盒，请重新运行 simaur fetch。", "this was planned without a sandbox. Run simaur fetch again.")); return Err(Over(code(&Fail::Sandbox))); }
-                if self.a.partial { return self.partly(p); }
-                self.go_on(&p)
+                if !self.a.partial { return self.go_on(&p); }
+                let mut p = p;
+                let r = self.partly(&mut p);
+                if let Err(Over(n)) = &r && ENDS.contains(n) { return r; }
+                self.say_left(&p.left, r)
             }
         }
     }
@@ -133,20 +152,22 @@ impl Run {
         note(&if p.names.is_empty() { tr!("没有需要安装的软件包。", "there's nothing to install.") } else if p.current.is_empty() { tr!("已安装，无需更新：{}", "installed and up to date: {}", p.names.join(" ")) } else { words::current(&p.current) });
         Ok(())
     }
-    /// Installs what can be of it, and says what can't.
-    fn partly(&mut self, mut p: Plan) -> Result<(), Over> {
+    /// Installs what can be of it. What can't comes to those that are left out.
+    fn partly(&mut self, p: &mut Plan) -> Result<(), Over> {
         for a in self.refused(&p.clone()) {
             if !p.aur.iter().any(|b| b.recipe.base == a.recipe.base) { continue; }
             let q = p.without(&[&a.recipe.base], &self.o, &STOP)?;
             let gone: Vec<_> = p.names.iter().filter(|n| !q.names.contains(n)).map(|n| (n.clone(), Fail::Unsafe(vec![a.packages[0].0.clone()]))).collect();
-            p = q;
+            *p = q;
             p.left.extend(gone);
         }
-        let r = if p.names.is_empty() { Ok(()) } else { self.go_on(&p) };
-        if matches!(r, Err(Over(REFUSED | STOPPED))) { return r; }
-        for (n, why) in &p.left { wrong(&tr!("已跳过 {n}：{}", "left out {n}: {}", failed(why))); }
-        r?;
-        p.left.first().map_or(Ok(()), |(_, why)| Err(Over(code(why))))
+        if p.names.is_empty() { Ok(()) } else { self.go_on(p) }
+    }
+    /// Says what was left out, which it ends with if nothing else went wrong.
+    fn say_left(&self, left: &[(String, Fail)], end: Result<(), Over>) -> Result<(), Over> {
+        for (n, why) in left { wrong(&tr!("已跳过 {n}：{}", "left out {n}: {}", failed(why))); }
+        end?;
+        left.first().map_or(Ok(()), |(_, why)| Err(Over(code(why))))
     }
     /// What VAUR has found to be unsafe and nobody has allowed.
     fn refused<'p>(&self, p: &'p Plan) -> Vec<&'p simaur::Part> { p.aur.iter().filter(|a| matches!(a.recipe.verdict, Verdict::Unsafe { .. }) && !self.a.unsafe_too.iter().any(|n| *n == a.recipe.base || a.packages.iter().any(|q| q.0 == *n))).collect() }

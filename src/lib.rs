@@ -31,7 +31,7 @@ pub use history::{Change, History, Since};
 pub use info::Info;
 pub use json::Json;
 pub use pacman::{Local, clean, locals};
-pub use plan::{Choice, For, Gone, Offer, Package, Part, Plan};
+pub use plan::{Choice, For, Gone, MANY, Offer, Package, Part, Plan};
 pub use process::{Plain, Room};
 pub use recipe::{File, Recipe, is_address};
 pub use root::{Action, Reason, Root, Told, serve};
@@ -77,6 +77,7 @@ pub enum Fail {
     /** It couldn't be built. */ Build { base: String, why: Why },
     /** What it was built from needs that sandbox, which there isn't here. */ Sandbox,
     /** VAUR has found these to be unsafe, and the caller won't have them. This never comes from here. */ Unsafe(Vec<String>),
+    /** These are more recipes than one plan may have, which is [`MANY`]. */ Many,
     /** It isn't any more what it was when it was planned. */ Changed,
     /** Files that belong to something else are in the way. */ Files,
     /** The user didn't become root. */ Root,
@@ -91,7 +92,7 @@ impl Fail {
         match self {
             Fail::Missing(v) => ("missing", all(v)), Fail::Needs { what, by } => ("needs", vec![what, by]), Fail::Cycle(v) => ("cycle", all(v)), Fail::Arch(n) => ("arch", vec![n]), Fail::Conflict(a, b) => ("conflict", vec![a, b]),
             Fail::Breaks(v) => ("breaks", all(v)), Fail::Outdated(v) => ("outdated", all(v)), Fail::Recipe(b) => ("recipe", vec![b]), Fail::Offline => ("offline", vec![]), Fail::Server(s) => ("server", vec![s]), Fail::Build { base, .. } => ("build", vec![base]),
-            Fail::Sandbox => ("sandbox", vec![]), Fail::Unsafe(v) => ("unsafe", all(v)), Fail::Changed => ("changed", vec![]), Fail::Files => ("files", vec![]), Fail::Root => ("root", vec![]), Fail::Lost => ("lost", vec![]), Fail::Locked => ("locked", vec![]), Fail::Space => ("space", vec![]), Fail::Stopped => ("stopped", vec![]), Fail::Other(s) => ("other", vec![s]),
+            Fail::Sandbox => ("sandbox", vec![]), Fail::Unsafe(v) => ("unsafe", all(v)), Fail::Many => ("many", vec![]), Fail::Changed => ("changed", vec![]), Fail::Files => ("files", vec![]), Fail::Root => ("root", vec![]), Fail::Lost => ("lost", vec![]), Fail::Locked => ("locked", vec![]), Fail::Space => ("space", vec![]), Fail::Stopped => ("stopped", vec![]), Fail::Other(s) => ("other", vec![s]),
         }
     }
     pub fn json(&self) -> Json { let (k, v) = self.kind(); [("kind", k.into()), ("names", v.into_iter().map(Json::from).collect::<Vec<_>>().into())].into() }

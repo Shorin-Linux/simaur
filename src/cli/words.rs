@@ -22,7 +22,7 @@ pub(crate) use tr;
 pub fn code(f: &Fail) -> u8 {
     match f {
         Fail::Missing(_) => 4, Fail::Unsafe(_) => 5, Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks(_) | Fail::Files => 6, Fail::Offline | Fail::Server(_) => 7, Fail::Build { .. } => 8,
-        Fail::Root => 9, Fail::Locked => 10, Fail::Space => 11, Fail::Changed => 12, Fail::Outdated(_) => 13, Fail::Sandbox => 14, Fail::Recipe(_) => 15, Fail::Stopped => 130, Fail::Lost | Fail::Other(_) => 1,
+        Fail::Root => 9, Fail::Locked => 10, Fail::Space => 11, Fail::Changed => 12, Fail::Outdated(_) => 13, Fail::Sandbox => 14, Fail::Recipe(_) => 15, Fail::Stopped => 130, Fail::Many | Fail::Lost | Fail::Other(_) => 1,
     }
 }
 pub fn json(f: &Fail) -> Json { [("format", 1u64.into()), ("error", f.json())].into() }
@@ -48,6 +48,7 @@ pub fn failed(f: &Fail) -> String {
         },
         Fail::Sandbox => tr!("沙盒不可用，请安装 bubblewrap，并确认系统允许普通用户使用命名空间。", "no sandbox available. Install bubblewrap, and make sure that users may create namespaces."),
         Fail::Unsafe(v) => tr!("{} 被 VAUR 判定为不安全。", "{} was rated unsafe by VAUR.", all(v)),
+        Fail::Many => tr!("一次最多安装 {} 个 AUR 软件包及其依赖，请分批安装。", "at most {} AUR packages can be installed at once, with their dependencies. Install them in several steps.", simaur::MANY),
         Fail::Changed => tr!("内容与计划不符，已停止。", "something differs from the plan. Stopped."),
         Fail::Files => tr!("软件包中的文件已存在于系统中，无法安装。", "files of the package exist in the system already. It can't be installed."),
         Fail::Root => tr!("未取得 root 权限。", "couldn't get root privileges."),

@@ -1,5 +1,5 @@
 # Whether what's shown is what's done: leaving some out of a plan, those that can't be, and an AUR that's out of order.
-. /t/lib.sh; start "$WITH"; I="simaur install --yes"; [ -z "${USER_:-}" ] || AS="bash /t/as_u.sh"
+. /t/lib.sh; apart; start "$WITH"; I="simaur install --yes"; [ -z "${USER_:-}" ] || AS="bash /t/as_u.sh"
 R="exec(open('/t/recipes.py').read().split('\n')[1])"; aur() { { echo "$R"; cat; } > /tmp/s.py; python3 -I /t/aur.py setup /tmp/s.py; }
 mkdir -p /srv/own; own() { python3 -I /t/repo.py make /srv/own "$@"; }; own o-first 1-1 0; setsid python3 -I /t/repo.py serve /srv/own 8089 > /dev/null 2>&1 &
 sleep .5; P=/tmp/plan; id() { python3 -I -c 'import json; print(json.load(open("/tmp/plan/plan.json"))["id"])'; }; there() { pacman -Q "$@" 2>/dev/null | xargs; }
@@ -24,4 +24,28 @@ aur <<'P'
 add('z-thing', p('z-thing', more='depends=(o-thing)')); add('z-made', p('z-made', more='makedepends=(o-thing)'))
 P
 NOT="o-is z-thing" HAS=o-was SAYS="o-thing" t "somebody needs what would go" 6 $I o-is z-thing; NOT="o-is z-made" HAS=o-was SAYS="conflict" t "somebody is built with it" 6 $I o-is z-made; drop o-was
+echo "--- those that can't be"
+own o-ga 1-1 0 '' 'group = o-grp'; own o-gb 1-1 0 '' 'group = o-grp' 'conflict = o-ga'; own o-bad 1-1 0 '' 'depend = nobody-has-this'; own o-x 1-1 0 '' 'conflict = o-y'; own o-y 1-1 0
+aur <<'P'
+for n in ('z-other', 'z-good', 'z-tree', 'z-bad', 'z-x', 'z-y', 'z-last'): add(n, p(n))
+P
+t "a group in conflict with itself" 6 simaur plan o-grp; HAS=z-other SAYS="left out o-grp: o-ga and o-gb are in conflict" t "the same, and one more" 6 timeout 60 $I -k o-grp z-other; drop z-other
+HAS=z-other NOT=o-bad SAYS="left out o-bad: dependency nobody-has-this of o-bad" t "one of a repository's lacks something" 6 $I -k z-other o-bad; NOT="z-last o-bad" t "without --keep-going it's nothing" 6 $I z-last o-bad
+$I z-good z-tree z-bad z-x z-y z-last tree > /dev/null 2>&1; own tree 99-1 0
+aur <<'P'
+for n, d in (('z-good', ''), ('z-tree', 'tree>=99'), ('z-bad', 'o-bad'), ('z-x', 'o-x'), ('z-y', 'o-y'), ('z-last', '')): add(n, p(n, ver='2', more=f"depends=('{d}')" if d else ''))
+P
+SAYS="left out z-tree: the system has to be updated first" t "updates, some of which can't be" 6 simaur update --yes; is "all the others are new" "$(there z-bad z-good z-last z-tree z-x z-y)" "z-bad 1-1 z-good 2-1 z-last 2-1 z-tree 1-1 z-x 2-1 z-y 1-1"
+drop z-good z-tree z-bad z-x z-y z-last tree o-x z-other
+echo "--- more than one plan can have"
+aur <<'P'
+for n in ('m-000', 'm-150', 'm-204'): add(n, p(n, ver='2', more="depends=('m-204>=2')" if n == 'm-000' else ''))
+import os
+for i in range(205):
+    n = f'm-{i:03}'; info.setdefault(n, {'Name': n, 'PackageBase': n, 'Version': '2-1', 'NumVotes': 1, 'Provides': []})
+    d = f'/var/lib/pacman/local/{n}-1-1'; os.makedirs(d); open(d + '/desc', 'w').write(''.join(f'%{k}%\n{v}\n\n' for k, v in (('NAME', n), ('VERSION', '1-1'), ('BASE', n), ('DESC', 'x'), ('ARCH', 'any'), ('BUILDDATE', 1), ('INSTALLDATE', 1), ('PACKAGER', 'x'), ('SIZE', 1), ('VALIDATION', 'none')))); open(d + '/files', 'w').write('%FILES%\n\n')
+P
+SAYS="at most 200 AUR packages" t "asked for" 1 simaur plan --rebuild $(seq -f 'm-%03.0f' 0 204)
+b=$EPOCHSECONDS; simaur update --yes > /tmp/many 2>&1; c=$?; echo "after $((EPOCHSECONDS - b)) s"; is "they end with why the first one isn't there" $c 4; is "from the first to the last" "$(pacman -Q | grep "^m-.* 2-1" | xargs)" "m-000 2-1 m-150 2-1 m-204 2-1"; is "each is only built once" "$(grep -c "building m-" /tmp/many)" 3; is "each of the rest is named" "$(grep -c "left out m-" /tmp/many)" 202
+rm -rf /var/lib/pacman/local/m-*
 over

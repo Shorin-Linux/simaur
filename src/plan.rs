@@ -19,7 +19,7 @@ use crate::versions::wish;
 use crate::{Fail, Options, fresh};
 
 /// As many recipes may belong to one plan.
-const MANY: usize = 200;
+pub const MANY: usize = 200;
 /// The form `Plan::json` has. What's added to it later doesn't change this.
 const FORMAT: u64 = 1;
 const LIST: &str = "plan.json";
@@ -139,6 +139,10 @@ fn lead(parts: &[Part], asked: &[String], to: &[&str]) -> Vec<String> {
 }
 /// Why it can't be done, and because of which of those that were asked for, if that can be told.
 struct No { why: Fail, of: Vec<String> }
+impl No {
+    /// As long as pacman has no list of a repository, what's in there is only missing to us.
+    fn known(self) -> No { if matches!(self.why, Fail::Missing(_) | Fail::Needs { .. }) && !pacman::has_lists() { Fail::Outdated(vec![]).into() } else { self } }
+}
 impl From<Fail> for No { fn from(why: Fail) -> Self { No { why, of: vec![] } } }
 impl From<std::io::Error> for No { fn from(e: std::io::Error) -> Self { Fail::from(e).into() } }
 
@@ -152,16 +156,30 @@ fn planned(w: Wish, ask: &Ask) -> Result<Plan, Fail> {
     let (mut names, mut left): (Vec<String>, Vec<(String, Fail)>) = (vec![], vec![]);
     for n in w.names { if !names.contains(n) { names.push(n.clone()); } }
     loop {
-        match worked_out(&names, &w, ask) {
-            Ok(p) => return Ok(Plan { left, ..p }),
-            // As long as pacman has no list of a repository, what's in there is only missing to us.
-            Err(No { why: Fail::Missing(_) | Fail::Needs { .. }, .. }) if !pacman::has_lists() => return Err(Fail::Outdated(vec![])),
-            Err(No { why, of }) => {
-                if !w.partial || of.is_empty() { return Err(why); }
-                names.retain(|n| !of.contains(n));
-                left.extend(of.into_iter().map(|n| { let why = if let Fail::Missing(_) = why { Fail::Missing(vec![n.clone()]) } else { why.clone() }; (n, why) }));
-            }
+        let No { why, of } = match worked_out(&names, &w, ask) { Ok(p) => return Ok(Plan { left, ..p }), Err(no) => no.known() };
+        if !w.partial || matches!(why, Fail::Stopped | Fail::Space | Fail::Many) { return Err(why); }
+        let (go, stay): (Vec<_>, Vec<_>) = names.iter().cloned().partition(|n| of.contains(n));
+        if go.is_empty() {
+            // Nobody can say because of which it is.
+            if !is_about_some(&why) || names.is_empty() { return Err(why); }
+            let (mut kept, mut best) = (vec![], Plan::default());
+            for v in names.chunks(names.len().div_ceil(2)) { fill(&mut kept, v, &mut best, &mut left, &mut |v| worked_out(v, &w, ask).map_err(No::known))?; }
+            return Ok(if kept.is_empty() { Plan { left, ..worked_out(&[], &w, ask).map_err(|n| n.why)? } } else { Plan { left, ..best } });
         }
+        names = stay;
+        left.extend(go.into_iter().map(|n| { let why = if let Fail::Missing(_) = why { Fail::Missing(vec![n.clone()]) } else { why.clone() }; (n, why) }));
+    }
+}
+/// Whether it may be fine without some of them. The rest is wrong with all of them.
+fn is_about_some(f: &Fail) -> bool { match f { Fail::Missing(_) | Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks(_) | Fail::Recipe(_) => true, Fail::Outdated(v) => !v.is_empty(), _ => false } }
+/// Adds as many of `v` as go together with those before them, looking at half of them at a time.
+fn fill<P>(kept: &mut Vec<String>, v: &[String], best: &mut P, left: &mut Vec<(String, Fail)>, f: &mut dyn FnMut(&[String]) -> Result<P, No>) -> Result<(), Fail> {
+    let all = [&kept[..], v].concat();
+    match f(&all) {
+        Ok(p) => { (*kept, *best) = (all, p); Ok(()) }
+        Err(No { why, .. }) if !is_about_some(&why) => Err(why),
+        Err(No { why, .. }) if v.len() == 1 => { left.push((v[0].clone(), why)); Ok(()) }
+        Err(_) => v.chunks(v.len().div_ceil(2)).try_for_each(|v| fill(kept, v, best, left, f)),
     }
 }
 fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
@@ -175,7 +193,7 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     rest.retain(|n| !groups.iter().any(|g| g.0 == *n));
     let have = |n: &str| l.iter().find(|l| l.name == n);
     let as_it_is = |l: &Local| Item { repo: "local".into(), name: l.name.clone(), version: l.version.clone() };
-    for n in there.into_iter().chain(groups.into_iter().map(|g| g.1)) { match have(&n) { Some(l) => p.current.push(as_it_is(l)), None => targets.push(n) } }
+    for n in there.into_iter().chain(groups.iter().map(|g| g.1.clone())) { match have(&n) { Some(l) => p.current.push(as_it_is(l)), None => targets.push(n) } }
     // What's installed is good enough if nobody can say whether there's a newer one.
     let (mut found, miss) = match ask.look(&rest.iter().map(|n| (n.clone(), n.clone())).collect::<Vec<_>>()) { Ok(f) => (f, None), Err(f @ (Fail::Offline | Fail::Server(_))) if !w.renew => (HashMap::new(), Some(f)), Err(f) => return Err(f.into()) };
     let mut old = vec![];
@@ -258,14 +276,15 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     };
     p.repository = all.iter().map(|f| Package { item: f.item.clone(), size: f.size, why: if is_own(f) { For::Asked } else if run.iter().any(|r| r.item.name == f.item.name) { For::Needed } else { For::Build } }).collect();
     let half: Vec<String> = all.iter().filter(|f| have(&f.item.name).is_some_and(|l| l.version != f.item.version)).map(|f| f.item.name.clone()).collect();
-    if !half.is_empty() { return Err(Fail::Outdated(half).into()); }
     let new: Vec<Local> = all.into_iter().map(|f| f.local).chain(p.aur.iter().flat_map(|p| p.packages.iter().filter(|n| !ask.o.sandbox || n.1 != For::Build).map(|n| p.recipe.info.as_local(&n.0)))).collect();
     // Because of whom one of the new ones comes: the recipes it's from, or that need it.
     let blame = |why: Fail, names: &[&str]| {
-        if let Some(n) = names.iter().find(|n| targets.iter().any(|t| t == *n)) { return No { why, of: vec![(*n).to_owned()] }; }
+        // It may have been asked for by the name of a group.
+        if let Some(n) = names.iter().find(|n| targets.iter().any(|t| t == *n)) { return No { why, of: own.iter().filter(|o| o == n || groups.iter().any(|g| g.0 == **o && g.1 == **n)).cloned().collect() }; }
         let to: Vec<&str> = p.aur.iter().filter(|a| a.packages.iter().any(|q| names.contains(&q.0.as_str())) || a.recipe.info.needs(&a.names()).iter().any(|d| new.iter().any(|n| names.contains(&n.name.as_str()) && n.serves(d)))).map(|a| a.recipe.base.as_str()).collect();
         No { of: lead(&p.aur, &asked, &to), why }
     };
+    if !half.is_empty() { return Err(blame(Fail::Outdated(half.clone()), &half.iter().map(String::as_str).collect::<Vec<_>>())); }
     for (n, a) in new.iter().enumerate() { if let Some(b) = new[n + 1..].iter().find(|b| is_against(a, b)) { return Err(blame(Fail::Conflict(a.name.clone(), b.name.clone()), &[&b.name])); } }
     let gone = pacman::conflicts(&new, &l);
     // What a new one needs is there, but goes for another one, or for a newer one of itself.
@@ -319,7 +338,7 @@ fn choices(v: &[pacman::Far], more: Vec<(String, String)>, l: &[Local], offers: 
 fn fetch(parts: &mut Vec<Part>, v: &[Found], ask: &Ask) -> Result<bool, (Fail, String)> {
     let mut new: Vec<Found> = vec![];
     for f in v { if !new.iter().any(|n| n.base == f.base) && !parts.iter().any(|p| p.recipe.base == f.base) { new.push(f.clone()); } }
-    if parts.len() + new.len() > MANY { return Err((Fail::Other(format!("> {MANY}")), String::new())); }
+    if parts.len() + new.len() > MANY { return Err((Fail::Many, String::new())); }
     let mut got = vec![];
     for (f, r) in new.iter().zip(ask.fetch(&new)) { got.push(r.map_err(|e| (e, f.name.clone()))?); }
     let mut more = false;
@@ -555,6 +574,23 @@ pub mod tests {
         for (a, b) in [("\"asked\"", "\"build\""), ("\"unsafe\"", "\"safe\""), ("\"lib\"", "\"evil\""), ("\"two-more\"", "\"x\""), ("\"base\":\"two\"", "\"base\":\"../two\""), ("\"format\":1", "\"format\":2"), ("{", "")] { assert!(list.contains(a)); put(LIST, list.replacen(a, b, 1).as_bytes()); assert_eq!(Plan::load(&d, None), Err(Fail::Changed), "{a}"); }
         put(LIST, list.as_bytes());
         assert!(Plan::load(&d, None).is_ok());
+    }
+    #[test]
+    fn those_that_are_in_the_way() {
+        // Which can't be at all, which can't be together, and what's wrong with everybody.
+        let of = |all: &str, bad: &[&str], not: &[(&str, &str)], end: &str| {
+            let (v, mut n, mut kept, mut best, mut left) = (all.split(' ').map(str::to_owned).collect::<Vec<_>>(), 0, vec![], String::new(), vec![]);
+            let r = fill(&mut kept, &v, &mut best, &mut left, &mut |v: &[String]| {
+                n += 1;
+                let has = |n: &str| v.iter().any(|v| v == n);
+                if has(end) { return Err(Fail::Offline.into()); }
+                match bad.iter().find(|b| has(b)) { Some(b) => Err(Fail::Recipe((*b).into()).into()), None => match not.iter().find(|p| has(p.0) && has(p.1)) { Some(p) => Err(Fail::Conflict(p.0.into(), p.1.into()).into()), None => Ok(v.join(" ")) } }
+            });
+            (r, best == kept.join(" "), best, left.into_iter().map(|l| format!("{} {}", l.0, l.1.kind().0)).collect::<Vec<_>>().join(", "), n)
+        };
+        assert_eq!(of("a b c d e f g h", &["c"], &[("a", "h")], "-"), (Ok(()), true, "a b d e f g".into(), "c recipe, h conflict".into(), 11));
+        assert_eq!(of("a b", &["a", "b"], &[], "-"), (Ok(()), true, String::new(), "a recipe, b recipe".into(), 3));
+        assert_eq!(of("a b c", &["a"], &[], "c").0, Err(Fail::Offline));
     }
     #[test]
     fn nothing_more_than_was_planned() {

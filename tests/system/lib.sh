@@ -15,3 +15,5 @@ t() { local name=$1 want=$2 out c; shift 2; out=$(${AS:-} "$@" 2>&1 < /dev/null)
 over() { echo "$n done, $bad wrong"; }
 as_u() { bash /t/as_u.sh "$@"; }
 drop() { pacman -Rns --noconfirm "$@" > /dev/null 2>&1; }
+# Packages made here get a cache of their own, as others by the same name may be in the usual one.
+apart() { mkdir -p /var/cache/pacman/own; sed -i 's|^\[options\]|&\nCacheDir = /var/cache/pacman/own/\nCacheDir = /var/cache/pacman/pkg/|' /etc/pacman.conf; }
