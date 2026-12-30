@@ -17,6 +17,7 @@ use crate::Fail;
 use crate::door::{self, Door};
 use crate::info::MACHINE;
 use crate::process::{self, Room, command, watched};
+use crate::recipe::is_commit;
 
 /// Where what was built before is unpacked, for what's built with it.
 pub const WITH: &str = "with";
@@ -205,6 +206,28 @@ fn at(d: &File, name: &std::ffi::OsStr, how: i32) -> Option<File> {
     let fd = unsafe { libc::openat(d.as_raw_fd(), n.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC | how) };
     (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
 }
+/// Which commit a repository of makepkg's in there is at, by what git itself has written there. It isn't asked, as whatever was built could have left it something to run.
+pub fn commit(from: &Path, name: &str, what: &str) -> Option<String> {
+    let text = |path: &str| {
+        let mut names = path.split('/').peekable();
+        let mut d = if is_plain(name) { at(&folder(from).ok()?, name.as_ref(), libc::O_DIRECTORY)? } else { return None };
+        while let Some(n) = names.next().filter(|n| is_plain(n)) {
+            if names.peek().is_some() { d = at(&d, n.as_ref(), libc::O_DIRECTORY)?; continue; }
+            let mut s = String::new();
+            file(&d, n.as_ref())?.take(REFS).read_to_string(&mut s).ok()?;
+            return Some(s);
+        }
+        None
+    };
+    let head = if what == "HEAD" { text(what)? } else { format!("ref: {what}") };
+    let c = match head.trim().strip_prefix("ref: ") {
+        Some(r) => text(r).map(|s| s.trim().to_owned()).or_else(|| text("packed-refs")?.lines().find_map(|l| l.split_once(' ').filter(|l| l.1 == r).map(|l| l.0.to_owned())))?,
+        None => head.trim().to_owned(),
+    };
+    is_commit(&c).then_some(c)
+}
+const REFS: u64 = 16 << 20;
+fn is_plain(name: &str) -> bool { !matches!(name, "" | "." | "..") && !name.contains('/') }
 /// How many bytes are in one of the folders, as long as that's no more than so many files.
 pub fn weight(p: &Path) -> u64 {
     fn of(d: &File, deep: u8, left: &mut u32) -> u64 {
@@ -233,6 +256,26 @@ mod tests {
     fn room() -> Option<tempfile::TempDir> { let d = tempfile::tempdir().unwrap(); for n in ["recipe", "from"] { fs::create_dir(d.path().join(n)).unwrap(); } sh(d.path(), "true").ok().filter(|r| r.0)?; Some(d) }
     fn sh(d: &Path, s: &str) -> io::Result<(bool, String)> { let mut c = jail(d); writes(&mut c, d, "from"); let mut v = vec![]; let r = run(c, &["bash", "-c", s], &AtomicBool::new(false), &mut |b| v.extend_from_slice(b))?; Ok((r, String::from_utf8_lossy(&v).into_owned())) }
 
+    #[test]
+    fn which_commit_it_is_at() {
+        let t = tempfile::tempdir().unwrap();
+        let git = |s: &str| { let o = Command::new("sh").args(["-ec", s]).current_dir(t.path()).envs([("HOME", t.path().as_os_str()), ("GIT_CONFIG_NOSYSTEM", "1".as_ref())]).output().unwrap(); assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)); String::from_utf8(o.stdout).unwrap().trim().to_owned() };
+        let put = |n: u8| format!("git -C w -c user.name=a -c user.email=a@b commit -q --allow-empty -m {n}; git -C w rev-parse HEAD");
+        let a = git(&format!("git init -q -b main w; {}", put(1)));
+        let b = git(&format!("git -C w checkout -q -b c/d; {}", put(2)));
+        git("git -C w checkout -q main; mkdir from; git clone -q --mirror w from/p");
+        let of = |n: &str, what: &str| commit(&t.path().join("from"), n, what);
+        assert_eq!((of("p", "HEAD"), of("p", "refs/heads/c/d"), of("p", "refs/heads/c"), of("q", "HEAD"), of("../w/.git", "HEAD"), of("..", "HEAD")), (Some(a), Some(b.clone()), None, None, None, None));
+        // What's newer is a file of its own.
+        let c = git(&format!("{}; git -C from/p fetch -q --all", put(3)));
+        let packed = fs::read_to_string(t.path().join("from/p/packed-refs")).unwrap();
+        assert!(packed.contains(&b) && !packed.contains(&c));
+        assert_eq!((of("p", "HEAD"), of("p", "refs/heads/c/d")), (Some(c), Some(b)));
+        for no in ["ref: refs/heads/../../../x", "ref: /etc/passwd", "HEAD", ""] { fs::write(t.path().join("from/p/HEAD"), no).unwrap(); assert_eq!(of("p", "HEAD"), None, "{no}"); }
+        fs::remove_file(t.path().join("from/p/HEAD")).unwrap();
+        std::os::unix::fs::symlink(t.path().join("w/.git/HEAD"), t.path().join("from/p/HEAD")).unwrap();
+        assert_eq!(of("p", "HEAD"), None);
+    }
     #[test]
     fn how_large_a_file_is() {
         assert_eq!([length("HTTP/1.1 302 Found\r\nContent-Length: 5\r\n\r\nHTTP/2 200 \r\ncontent-length: 700\r\n\r\n"), length("HTTP/1.1 206 Partial Content\r\nContent-Length: 200\r\nContent-Range: bytes 500-699/700\r\n")], [Some(700); 2]);

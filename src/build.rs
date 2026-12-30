@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use crate::check::{is_name, is_version};
-use crate::jail::{Run, WITH, jail, weight, writes};
+use crate::fresh::{self, GIT, PROJECTS};
+use crate::jail::{Run, WITH, commit, jail, weight, writes};
 use crate::notes::{Note, now};
 use crate::pacman::{Local, clean, installed};
 use crate::plan::{For, Plan, sum_of};
@@ -35,7 +36,7 @@ pub enum Odd { Replaces(String), Provides(String), Script(Vec<u8>), /** It has a
 pub struct Built { /** The recipe it's from. */ pub base: String, pub file: File, pub size: u64, pub sum: String, pub local: Local, /** What the recipe hadn't said. */ pub odd: Vec<Odd> }
 /// What there's to tell meanwhile.
 #[derive(Debug)]
-pub enum Step<'a> { /** What's said, without what a terminal would do more with than show it. */ Says(&'a [u8]), /** Its sources are being fetched: how many bytes of them have come, of how many if that's known, and how many come in a second. A file only counts once it's begun. */ Loads { have: u64, all: Option<u64>, speed: u64 }, /** They're all there, and from now on it's built. */ Builds, /** What came out is less than its recipe says or than what's installed. If that's kept, it isn't taken for something new the next time. */ Made(Note) }
+pub enum Step<'a> { /** What's said, without what a terminal would do more with than show it. */ Says(&'a [u8]), /** Its sources are being fetched: how many bytes of them have come, of how many if that's known, and how many come in a second. A file only counts once it's begun. */ Loads { have: u64, all: Option<u64>, speed: u64 }, /** They're all there, and from now on it's built. */ Builds, /** What came out is less than its recipe says or than what's installed, or its version doesn't say from which commits it is. If that's kept, it isn't taken for something new the next time, and something new isn't missed. */ Made(Note) }
 /// How much has come into a folder.
 struct Scale<'a> { d: &'a Path, seen: Instant, before: u64, last: u64, speed: u64, all: Option<u64> }
 /// How often that's looked at.
@@ -209,10 +210,11 @@ impl Plan {
         let begun = now();
         let made = make(&part.recipe, &part.names(), built, &Options { sandbox: self.sandbox, ..o.clone() }, stop, tell);
         if stop.load(Relaxed) { return Err(Fail::Stopped); }
-        let (made, said, mut old) = (made?, &part.recipe.info.version, None);
+        let ((made, date, from), said, mut old) = (made?, &part.recipe.info.version, None);
         for (b, why) in made.iter().map(|b| (b, self.why(b))).filter(|b| b.1 != For::Build) {
             let (v, has) = (&b.local.version, installed(&b.local.name).filter(|h| is_behind(&b.local.version, h)));
-            if has.is_some() || is_behind(v, said) { tell(Step::Made(Note::new(&b.local.name, said, v, begun))); }
+            let from = if b.local.name.ends_with(GIT) && fresh::commit(v).is_none() { from.clone() } else { vec![] };
+            if has.is_some() || is_behind(v, said) || !from.is_empty() { tell(Step::Made(Note { date, from, ..Note::new(&b.local.name, said, v, begun) })); }
             // Nothing goes back to an older version unless it's to be built whatever it is.
             if let Some(has) = has && !(self.rebuild && why == For::Asked) { old.get_or_insert(Why::Older { name: b.local.name.clone(), made: v.clone(), has }); }
         }
@@ -236,7 +238,7 @@ fn keep(from: &Path, to: &Path, r: &Recipe) {
     }
     if let Some(p) = to.parent() && fs::create_dir_all(p).is_ok() { fs::rename(from, to).ok(); }
 }
-fn make(r: &Recipe, names: &[&str], built: &[Built], o: &Options, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Vec<Built>, Fail> {
+fn make(r: &Recipe, names: &[&str], built: &[Built], o: &Options, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Made, Fail> {
     let kept = place(o, &r.base);
     let mut first = true;
     loop {
@@ -252,7 +254,9 @@ fn make(r: &Recipe, names: &[&str], built: &[Built], o: &Options, stop: &AtomicB
         return made;
     }
 }
-fn once(room: &Room, r: &Recipe, names: &[&str], built: &[Built], o: &Options, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Vec<Built>, Fail> {
+/// What came out, when its build says that was, and the commits of the projects it was made from, if all are known.
+type Made = (Vec<Built>, i64, Vec<String>);
+fn once(room: &Room, r: &Recipe, names: &[&str], built: &[Built], o: &Options, stop: &AtomicBool, tell: &mut dyn FnMut(Step)) -> Result<Made, Fail> {
     let (d, shut) = (room.path(), o.sandbox);
     fs::create_dir(d.join("recipe"))?;
     r.write(&d.join("recipe"))?;
@@ -304,14 +308,15 @@ fn once(room: &Room, r: &Recipe, names: &[&str], built: &[Built], o: &Options, s
         net = true;
     };
     let bad = |why| Fail::Build { base: r.base.clone(), why };
-    let mut v: Vec<Built> = vec![];
+    let (mut v, mut date): (Vec<Built>, _) = (vec![], 0);
     for file in run.made(names)? {
         let Some((info, script)) = about(d, &file, shut, stop) else { continue };
         let Some(local) = local(&info).filter(|l| names.contains(&l.name.as_str()) && !v.iter().any(|b| b.local.name == l.name)) else { continue };
+        date = info.lines().find_map(|l| l.strip_prefix("builddate = ")?.parse().ok()).unwrap_or(0);
         v.push(Built { base: r.base.clone(), size: file.metadata()?.len(), sum: sum_of(again(&file)?)?, odd: odd(r, &local, &info, script), local, file });
     }
     if let Some(n) = names.iter().find(|n| !v.iter().any(|b| b.local.name == **n)) { return Err(bad(Why::Lacks((*n).into()))); }
-    Ok(v)
+    Ok((v, date, r.info.states().iter().take(PROJECTS).map(|(n, (_, what))| commit(&from, n, what)).collect::<Option<_>>().unwrap_or_default()))
 }
 
 #[cfg(test)]
@@ -427,7 +432,7 @@ mod tests {
         let b = make(r, names, before, &o, &AtomicBool::new(false), &mut |s| if let Step::Says(b) = s && log.len() < 1 << 20 { log.extend_from_slice(b) });
         // Nothing stays behind of any of them.
         assert_eq!(fs::read_dir(&o.cache).unwrap().count(), 0);
-        (b, String::from_utf8_lossy(&log).into_owned())
+        (b.map(|b| b.0), String::from_utf8_lossy(&log).into_owned())
     }
 
     /// A recipe that looks for what it shouldn't see, and makes two packages.

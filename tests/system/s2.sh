@@ -38,6 +38,16 @@ P
 HAS=z-bare-git t "one whose recipe doesn't even look" 0 $I z-bare-git; SAYS="up to date" NEVER="building" t "once is enough" 0 $I z-bare-git; sleep 1.1; more "commit(R + '/codework/bare', {'a': '2'}, R + '/code/bare.git')"
 SAYS="installed: z-bare-git" t "the new state is installed" 0 simaur update --yes; is "it's the new one" "$(cat /usr/share/z-bare-git/a)" 2; SAYS="up to date" t "that's it" 0 simaur update --yes
 sleep 1.1; more "commit(R + '/codework/bare', {'a': '3'}, R + '/code/bare.git')"; SAYS="installed: z-bare-git" t "nor does it take an update" 0 $I z-bare-git; is "it's the third one" "$(cat /usr/share/z-bare-git/a)" 3
+SAYS="up to date" NEVER="building" t "nor is it built twice" 0 simaur update --yes; past() { more "GIT.update({'GIT_COMMITTER_DATE': '@1000000000 +0000', 'GIT_AUTHOR_DATE': '@1000000000 +0000'}); commit(R + '/codework/$1', {'a': '$2'}, R + '/code/$1.git')"; }
+past bare 4; SAYS="z-bare-git" t "a commit from long ago that only came now is seen" 0 simaur updates; SAYS="installed: z-bare-git" t "and installed" 0 simaur update --yes; is "it's the fourth one" "$(cat /usr/share/z-bare-git/a)" 4; SAYS="up to date" NEVER="building" t "once" 0 simaur update --yes
+echo "--- what others have built, of which only the day is known"
+rm -f /var/cache/simaur/made /home/u/.cache/simaur/made; SAYS="up to date" NEVER="building" t "nothing is newer than that" 0 simaur update --yes; sleep 1.1; more "commit(R + '/codework/bare', {'a': '5'}, R + '/code/bare.git')"; SAYS="installed: z-bare-git" t "and then something is" 0 simaur update --yes
+echo "--- two of them in one run"
+aur <<'P'
+commit(R + '/codework/pair', {'a': '1'}, R + '/code/pair.git')
+for n in 'z-pair-a-git', 'z-pair-b-git': add(n, p(n, f'install -Dm644 "$srcdir/pair/a" "$pkgdir/usr/share/{n}/a"', ver='5', more='source=(git+https://code.example.org/pair.git)\nsha256sums=(SKIP)'))
+P
+HAS="z-pair-a-git z-pair-b-git" t "both" 0 $I z-pair-a-git z-pair-b-git; past pair 2; SAYS="installed: z-pair-a-git z-pair-b-git" t "each is known by its commit" 0 simaur update --yes; is "they're the new ones" "$(cat /usr/share/z-pair-{a,b}-git/a | xargs)" "22"; SAYS="up to date" NEVER="building" t "both only once" 0 simaur update --yes
 echo "--- a recipe that promises more than it makes"
 aur <<'P'
 add('z-ver', p('z-ver', ver='1'), srcinfo="pkgbase = z-ver\n\tpkgver = 7\n\tpkgrel = 1\n\tarch = any\n\npkgname = z-ver\n")

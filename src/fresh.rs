@@ -18,6 +18,8 @@ use crate::{Fail, Options, each};
 /// How a package is called that's made from a project's last state, and how short a commit may be in a version.
 pub const GIT: &str = "-git";
 const COMMIT: usize = 7;
+/// Of so many projects it's looked whether they have changed, if the version doesn't say from which commits something is.
+pub const PROJECTS: usize = 3;
 /// How long one project may take, and what its server may say, in bytes.
 const SHORT: Duration = Duration::from_secs(30);
 const SAID: usize = 1 << 20;
@@ -90,13 +92,21 @@ fn state(l: &Local, v: &[(String, String)], ask: &Ask) -> Option<State> {
     let known: Vec<&str> = std::iter::once(&l.version).chain(last_time.as_ref().map(|n| &n.made)).flat_map(|v| commits(v)).collect();
     // It has several of them, or none is in the version it had last: then it's by when the last change was made.
     if commits(last_time.as_ref().map_or(&l.version, |n| &n.made)).next().is_none() {
-        let built: i64 = noted(&l.name, &l.version, "BUILDDATE")?.parse::<i64>().ok()?.max(last_time.map_or(0, |n| n.time));
-        return by_time(v.iter().take(3).map(|(u, at)| last(u, at, ask)), built);
+        let (built, v) = (noted(&l.name, &l.version, "BUILDDATE")?.parse::<i64>().ok()?, &v[..v.len().min(PROJECTS)]);
+        // If that's what was built last, it's known what it's from.
+        if let Some(n) = last_time.as_ref().filter(|n| n.tells(l, built) && n.from.len() == v.len()) { return by_from(v.iter().map(|(u, at)| head(u, at, ask)), &n.from); }
+        return by_time(v.iter().map(|(u, at)| last(u, at, ask)), built.max(last_time.filter(|n| n.is_behind(l, built)).map_or(0, |n| n.time)));
     }
     // One of them is the one that's in the version, mostly the first. There may be more than a hundred.
     by_commit(v.iter().take(12).map(|(u, at)| head(u, at, ask)), &known)
 }
-/// It's the same as long as none of them has changed since. One that couldn't be asked might have.
+/// It's the same as long as each is still at the commit it was at. One that couldn't be asked might not be.
+fn by_from(v: impl Iterator<Item = Option<String>>, from: &[String]) -> Option<State> {
+    let mut all = true;
+    for (c, f) in v.zip(from) { match c { Some(c) if c != *f => return Some(State::New(c)), Some(_) => {} None => all = false } }
+    all.then_some(State::Same)
+}
+/// The same by when the last change of each was made, which isn't when others could see it.
 fn by_time(v: impl Iterator<Item = Option<(String, i64)>>, built: i64) -> Option<State> {
     let mut all = true;
     for c in v { match c { Some((c, t)) if t > built => return Some(State::New(c)), Some(_) => {} None => all = false } }
@@ -156,5 +166,7 @@ mod tests {
         assert_eq!((of(&["aaaaaaaaaa", "2b7e859c4fff", "cccccccccc"]), of(&["aaaaaaaaaa", "bbbbbbbbbb"]), of(&["", "ab12cd3fff"]), of(&["aaaaaaaaaa", ""]), of(&[""]), of(&[])), (Some(State::Same), new("aaaaaaaaaa"), Some(State::Same), None, None, None));
         let of = |v: &[i64]| by_time(v.iter().map(|t| (*t > 0).then(|| (format!("c{t}"), *t))), 5);
         assert_eq!((of(&[1, 5]), of(&[1, 6]), of(&[0, 6]), of(&[1, 0]), of(&[0])), (Some(State::Same), new("c6"), new("c6"), None, None));
+        let of = |v: &[&str]| by_from(v.iter().map(|c| (!c.is_empty()).then(|| (*c).to_owned())), &["a".into(), "b".into()]);
+        assert_eq!((of(&["a", "b"]), of(&["a", "c"]), of(&["", "c"]), of(&["a", ""])), (Some(State::Same), new("c"), new("c"), None));
     }
 }

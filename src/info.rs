@@ -58,12 +58,21 @@ impl Info {
     pub fn needs(&self, names: &[&str]) -> Vec<String> { names.iter().flat_map(|n| self.of(n, "depends")).chain(self.tools()).collect() }
     pub fn sources(&self) -> Vec<String> { self.whole("source") }
     /// All projects whose last state counts, and which of their branches. The one that's called like the package comes first, as its commit is the most likely one to be in the version.
-    pub fn moving(&self) -> Vec<(String, String)> {
-        let mut v: Vec<(String, String)> = vec![];
-        for s in self.sources() { if let Some(x) = last_state(&s) && !v.contains(&x) { v.push(x); } }
-        v.sort_by_key(|(url, _)| url.trim_end_matches('/').rsplit('/').next().map(|n| n.trim_end_matches(".git")) != Some(self.base.trim_end_matches("-git")));
+    pub fn moving(&self) -> Vec<(String, String)> { self.states().into_iter().map(|s| s.1).collect() }
+    /// The same, each with the folder makepkg has it in.
+    pub(crate) fn states(&self) -> Vec<(String, (String, String))> {
+        let mut v: Vec<(String, (String, String))> = vec![];
+        for s in self.sources() { if let Some(x) = last_state(&s) && !v.iter().any(|v| v.1 == x) { v.push((folder(&s).into(), x)); } }
+        v.sort_by_key(|(_, (url, _))| url.trim_end_matches('/').rsplit('/').next().map(|n| n.trim_end_matches(".git")) != Some(self.base.trim_end_matches("-git")));
         v
     }
+}
+/// How makepkg calls a project's repository.
+fn folder(source: &str) -> &str {
+    if let Some((name, _)) = source.split_once("::") { return name; }
+    let s = source.split(['#', '?']).next().unwrap_or("");
+    let s = s.strip_suffix('/').unwrap_or(s);
+    s.rsplit('/').next().and_then(|n| n.split(".git").next()).unwrap_or("")
 }
 fn last_state(source: &str) -> Option<(String, String)> {
     let url = source.split_once("::").map_or(source, |s| s.1);
@@ -102,6 +111,8 @@ pub mod tests {
         assert_eq!(of("git://a.org/x?signed", "x"), ["x HEAD"]);
         for no in ["git+ssh://a.org/x", "git+file:///etc", "https://a.org/x.git", "git+https://a.org/x#commit=1", "git+https://a.org/x#branch=-x", "hg+https://a.org/x", "git+-x"] { assert!(of(no, "x").is_empty(), "{no}"); }
         assert_eq!((info("a", "\tsource = git+https://a.org/x").tools(), info("a", "\tsource = x\n\tmakedepends = cmake").tools()), (vec!["git".to_owned()], vec!["cmake".to_owned()]));
+        // As makepkg calls them.
+        for (s, n) in [("git+https://a.org/x/b.git", "b"), ("git+https://a.org/b/?signed#branch=c/d", "b"), ("b.git::git+https://a.org/x", "b.git"), ("git+https://a.org/b.git.old", "b"), ("git+https://a.org/..", "..")] { assert_eq!(folder(s), n); }
         for (s, r) in [("pkgver() {\n", true), ("  pkgver ()\n{", true), ("function pkgver {", true), ("pkgver=1\necho \"$pkgver\"\n", false)] { assert_eq!(finds_version(s), r, "{s}"); }
     }
 }
