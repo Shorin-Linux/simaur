@@ -5,6 +5,9 @@ Usage:
   simaur install --from FOLDER   install what fetch has saved
   simaur plan PACKAGE...         show what would be installed
   simaur fetch PACKAGE... FOLDER save the plan and the build files to a folder
+  simaur build PACKAGE... FOLDER build AUR packages and save them to a folder, install nothing
+  simaur build --from FOLDER FOLDER
+                                 build what fetch has saved
   simaur updates                 list the AUR packages that can be updated
   simaur update                  update the AUR packages
 
@@ -27,6 +30,7 @@ Options:
       --sudo PROGRAM             the program to become root with, sudo by default
       --user USER                as root: the user to build as, a temporary one by default
       --skip PACKAGE             with --from: leave out this AUR package, may be repeated
+      --only PACKAGE             with build --from: build just this AUR package
       --id ID                    with --from: stop if what was saved has changed
       --json                     print JSON
       --history                  with --json, include the history of the build files
@@ -37,4 +41,5 @@ Exit codes:
   0 success  1 other error  2 usage  3 not agreed to  4 package not found  5 unsafe package
   6 dependencies or conflict  7 network  8 build failed  9 no root privileges  10 database locked
   11 disk full  12 differs from the plan  13 system update needed  14 no sandbox
-  15 invalid build files  16 an installed package would be removed  130 cancelled
+  15 invalid build files  16 an installed package would be removed
+  17 dependencies have to be installed first  130 cancelled

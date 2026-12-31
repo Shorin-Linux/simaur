@@ -125,6 +125,48 @@ JSON 的格式见 [json.md](json.md)。
 
 `simaur fetch` 保存的安装计划说明是否使用沙盒。如果计划使用沙盒，但是安装时沙盒不可用，simaur 就停止。
 
+## 只构建，不安装
+
+`simaur build` 构建 AUR 软件包，把构建出的软件包保存到最后指定的目录。它不安装任何内容，也不使用 root 权限，因此适合自己调用 pacman 的脚本：
+
+```bash
+simaur build downgrade yay-bin ./packages
+```
+
+指定的名称只在 AUR 中查找，已安装并且无需更新的软件包不会构建。如果你需要重新构建它们，请使用 `--rebuild`。
+
+构建需要的依赖由你安装。如果需要先安装依赖，simaur 就列出它们，退出代码为 17。你安装之后重新运行同一条命令，simaur 就从停止的位置继续：
+
+- 软件库中的依赖总是需要先安装，simaur 在开始构建之前一次列出全部依赖。
+- 在沙盒中构建时，AUR 中的依赖不需要先安装。因此最多安装两次：构建之前安装软件库中的依赖，构建之后安装全部软件包。
+- 在沙盒外构建时，如果一个软件包需要另一个 AUR 软件包，就需要先安装已构建的那一个。
+
+以下脚本适用于全部情况：
+
+```bash
+while :; do
+    result=$(simaur build --json downgrade yay-bin ./packages); code=$?
+    mapfile -t lacks < <(jq -r '.lacks[]' <<< "$result")
+    mapfile -t files < <(jq -r '.packages[].file' <<< "$result")
+    # 尚未安装的依赖，安装之后标记为依赖。
+    mapfile -t deps < <(jq -r '.packages[] | select(.for != "asked").name' <<< "$result" | xargs -r pacman -T)
+    if [ ${#lacks[@]} -gt 0 ]; then sudo pacman -S --needed --asdeps "${lacks[@]}" || exit; fi
+    if [ ${#files[@]} -gt 0 ]; then sudo pacman -U "${files[@]}" || exit; fi
+    if [ ${#deps[@]} -gt 0 ]; then sudo pacman -D --asdeps "${deps[@]}"; fi
+    [ $code = 17 ] || exit $code
+done
+```
+
+`packages` 只包含现在需要安装的软件包，格式见 [json.md](json.md#构建的结果)。同样的内容也保存在目录中的 `packages.json`。
+
+再次运行时，如果构建文件没有改变，目录中已有的软件包就不会重新构建，被中断或者有软件包构建失败之后也是如此。如果系统在此期间更新过，请先删除这个目录，因为已构建的软件包使用的是更新之前的库。同一个目录不能由两个 simaur 同时使用。
+
+使用 `--from` 可以构建 `simaur fetch` 保存的内容，`--id` 和 `--skip` 的作用与 `install` 中相同。如果你的程序自己显示进度，可以使用 `--only` 按照安装计划中的顺序逐个构建：
+
+```bash
+simaur build --json --from ./review --only yay-bin ./packages
+```
+
 ## 更新 AUR 软件包
 
 ```bash
@@ -216,23 +258,24 @@ simaur install --yes --user me downgrade
 |---|---|---|
 | `-y`, `--yes` | `install`、`update` | 不询问，直接安装 |
 | `--replace` | `install`、`update` | 与 `--yes` 一起使用，允许移除有冲突的已安装软件包 |
-| `-q`, `--quiet` | `install`、`update` | 将 pacman 和 makepkg 的输出写入日志 |
+| `-q`, `--quiet` | `install`、`update`、`build` | 将 pacman 和 makepkg 的输出写入日志 |
 | `--asdeps` | `install`、`plan`、`fetch` | 将指定的软件包标记为依赖，已安装的软件包保留原来的标记 |
-| `--rebuild` | `install`、`plan`、`fetch` | 重新构建已安装的 AUR 软件包 |
-| `-k`, `--keep-going` | `install`、`plan`、`fetch` | 跳过无法安装的软件包，继续处理其他软件包。`update` 始终如此 |
-| `--prefer 软件包` | `install`、`plan`、`fetch`、`update` | 有多个软件包提供同一个依赖时，选择这个软件包，可多次使用。没有用到时，它不起作用 |
-| `--aur 地址` | `install`、`plan`、`fetch`、`updates`、`update` | 使用这个 AUR 服务器，不能与 `--from` 一起使用 |
-| `--no-vaur` | `install`、`plan`、`fetch`、`updates`、`update` | 不使用 VAUR，不能与 `--from` 一起使用 |
-| `--unsafe 软件包` | `install`、`update` | 允许安装 VAUR 判定为不安全的软件包，可多次使用 |
-| `--keep-sources` | `install`、`update` | 保留下载的源文件，供下一次构建使用。以 root 身份运行时不能使用 |
-| `--makepkg-conf 文件` | `install`、`update` | 使用这个文件中的编译和打包选项 |
-| `--sandbox` | `install`、`update`、`plan`、`fetch` | 沙盒不可用时停止 |
+| `--rebuild` | `install`、`plan`、`fetch`、`build` | 重新构建已安装的 AUR 软件包 |
+| `-k`, `--keep-going` | `install`、`plan`、`fetch`、`build` | 跳过无法安装的软件包，继续处理其他软件包。`update` 始终如此 |
+| `--prefer 软件包` | `install`、`plan`、`fetch`、`build`、`update` | 有多个软件包提供同一个依赖时，选择这个软件包，可多次使用。没有用到时，它不起作用 |
+| `--aur 地址` | `install`、`plan`、`fetch`、`build`、`updates`、`update` | 使用这个 AUR 服务器，不能与 `--from` 一起使用 |
+| `--no-vaur` | `install`、`plan`、`fetch`、`build`、`updates`、`update` | 不使用 VAUR，不能与 `--from` 一起使用 |
+| `--unsafe 软件包` | `install`、`build`、`update` | 允许使用 VAUR 判定为不安全的软件包，可多次使用 |
+| `--keep-sources` | `install`、`build`、`update` | 保留下载的源文件，供下一次构建使用。以 root 身份运行时不能使用 |
+| `--makepkg-conf 文件` | `install`、`build`、`update` | 使用这个文件中的编译和打包选项 |
+| `--sandbox` | `install`、`plan`、`fetch`、`build`、`update` | 沙盒不可用时停止 |
 | `--sudo 程序` | `install`、`update` | 用于取得 root 权限的程序，默认为 `sudo` |
 | `--user 用户` | 全部 | 以 root 身份运行时，用于构建的用户 |
-| `--from 目录` | `install` | 安装 `simaur fetch` 保存的内容 |
-| `--skip 软件包` | `install` | 与 `--from` 一起使用，跳过这个 AUR 软件包，可多次使用 |
-| `--id 校验值` | `install` | 与 `--from` 一起使用，保存的内容有改动时停止 |
-| `--json` | `plan`、`fetch`、`updates`、`install`、`update` | 以 JSON 格式输出 |
+| `--from 目录` | `install`、`build` | 使用 `simaur fetch` 保存的内容 |
+| `--only 软件包` | `build` | 与 `--from` 一起使用，只构建这个 AUR 软件包。它需要的 AUR 软件包必须已经构建 |
+| `--skip 软件包` | `install`、`build` | 与 `--from` 一起使用，跳过这个 AUR 软件包，可多次使用 |
+| `--id 校验值` | `install`、`build` | 与 `--from` 一起使用，保存的内容有改动时停止 |
+| `--json` | `install`、`plan`、`fetch`、`build`、`updates`、`update` | 以 JSON 格式输出 |
 | `--history` | `plan`、`fetch` | 与 `--json` 一起使用，输出中包含构建文件的修改历史和 AUR 中的信息 |
 
 ## 退出代码
@@ -256,6 +299,7 @@ simaur install --yes --user me downgrade
 | 14 | 使用了 `--sandbox` 或者保存的安装计划需要沙盒，但是沙盒不可用；或者 `--sandbox` 与不使用沙盒的安装计划一起使用 |
 | 15 | 构建文件无效 |
 | 16 | 需要移除已安装的软件包，并且使用了 `--yes` 而没有使用 `--replace` |
+| 17 | 使用 `build` 时，需要先安装依赖才能继续构建 |
 | 130 | 已取消 |
 
 如果有多个软件包未安装，退出代码表示第一个构建或安装失败的原因。如果没有软件包构建或安装失败，它表示第一个跳过的软件包的原因。

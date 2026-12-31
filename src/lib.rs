@@ -16,6 +16,7 @@ mod plan;
 mod process;
 mod recipe;
 mod root;
+mod shelf;
 mod vaur;
 mod versions;
 mod web;
@@ -38,6 +39,7 @@ pub use plan::{Choice, For, Gone, MANY, Offer, Package, Part, Plan};
 pub use process::{Plain, Room, sweep};
 pub use recipe::{File, Recipe, is_address, recipes};
 pub use root::{Action, Reason, Root, Told, serve};
+pub use shelf::Shelf;
 pub use vaur::Verdict;
 pub use versions::{compare, fits, wish};
 

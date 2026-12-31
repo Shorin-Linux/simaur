@@ -190,7 +190,7 @@ fn length(head: &str) -> Option<u64> {
     // Only the rest of it may be coming.
     of("content-range").and_then(|r| r.rsplit_once('/')).map_or_else(|| of("content-length"), |r| Some(r.1))?.parse().ok()
 }
-const PACKAGE: &str = ".pkg.tar.zst";
+pub const PACKAGE: &str = ".pkg.tar.zst";
 /// How many are looked at for each package that's wanted: a recipe can put there whatever it likes.
 const TRIES: usize = 4;
 /// Nobody makes a larger one, but a file without anything in it can say so.

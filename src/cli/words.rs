@@ -81,20 +81,32 @@ pub fn names(v: &[Item]) -> String { v.iter().map(|i| i.name.as_str()).collect::
 /// Those of which that's known.
 pub fn current(p: &Plan) -> String { p.current.iter().map(|i| i.name.as_str()).filter(|n| !p.unchecked.iter().any(|u| u == n)).collect::<Vec<_>>().join(" ") }
 pub fn unchecked(v: &[String]) -> String { let (n, s) = (v.len(), if v.len() == 1 { "" } else { "s" }); tr!("未能检查 {n} 个已安装的软件包是否有新版本：{}", "{n} installed package{s} couldn't be checked for newer versions: {}", v.join(" ")) }
+/// What's built, as lines.
+fn parts(p: &Plan) -> String {
+    use simaur::For;
+    let mut s = String::new();
+    for (n, a) in p.aur.iter().enumerate() {
+        let what = if a.packages.iter().any(|q| q.1 == For::Asked) { String::new() } else if a.packages.iter().any(|q| q.1 == For::Needed) { tr!("依赖", "dependency") } else { tr!("构建依赖", "build dependency") };
+        let names = a.packages.iter().map(|q| q.0.as_str()).collect::<Vec<_>>().join(" ");
+        let version = if a.recipe.is_moving() { tr!("最新提交", "latest commit") } else { a.recipe.info.version.clone() };
+        s += &format!("  {}. {names} {version}{}\n", n + 1, aside(&[what, if p.vaur { verdict(&a.recipe.verdict) } else { String::new() }]));
+        if let Some(w) = why(&a.recipe.verdict) { s += &format!("     {w}\n"); }
+    }
+    s
+}
+/// What's to be built, and nothing about what's installed for it.
+pub fn build(p: &Plan, colour: bool) -> String {
+    let mut s = title(&tr!("构建计划", "To be built"), colour) + "\n" + &parts(p);
+    let same = current(p);
+    if !same.is_empty() { s += &tr!("已安装，无需更新：{same}\n", "Installed and up to date: {same}\n"); }
+    s + &left(p)
+}
+fn left(p: &Plan) -> String { p.left.iter().map(|(n, why)| tr!("跳过：{n}（{}）\n", "Left out: {n} ({})\n", failed(why).trim_end_matches(['。', '.']))).collect() }
 /// The whole plan, as lines.
 pub fn plan(p: &Plan, colour: bool) -> String {
     use simaur::For;
     let mut s = title(&tr!("安装计划", "Plan"), colour) + "\n";
-    if !p.aur.is_empty() {
-        s += &tr!("AUR 软件包：\n", "AUR packages:\n");
-        for (n, a) in p.aur.iter().enumerate() {
-            let what = if a.packages.iter().any(|q| q.1 == For::Asked) { String::new() } else if a.packages.iter().any(|q| q.1 == For::Needed) { tr!("依赖", "dependency") } else { tr!("构建依赖", "build dependency") };
-            let names = a.packages.iter().map(|q| q.0.as_str()).collect::<Vec<_>>().join(" ");
-            let version = if a.recipe.is_moving() { tr!("最新提交", "latest commit") } else { a.recipe.info.version.clone() };
-            s += &format!("  {}. {names} {version}{}\n", n + 1, aside(&[what, if p.vaur { verdict(&a.recipe.verdict) } else { String::new() }]));
-            if let Some(w) = why(&a.recipe.verdict) { s += &format!("     {w}\n"); }
-        }
-    }
+    if !p.aur.is_empty() { s += &(tr!("AUR 软件包：\n", "AUR packages:\n") + &parts(p)); }
     let list = |stays: bool| p.repository.iter().filter(|q| (q.why != For::Build) == stays).map(|q| format!("{}-{}", q.item.name, q.item.version)).collect::<Vec<_>>();
     let (stay, go) = (list(true), list(false));
     if !stay.is_empty() { s += &tr!("软件库（{}）：{}\n", "Repositories ({}): {}\n", stay.len(), stay.join("  ")); }
@@ -104,7 +116,7 @@ pub fn plan(p: &Plan, colour: bool) -> String {
     if p.download() > 0 { s += &tr!("下载大小：{}\n", "Download size: {}\n", size(p.download())); }
     let same = current(p);
     if !same.is_empty() { s += &tr!("已安装，无需更新：{same}\n", "Installed and up to date: {same}\n"); }
-    for (n, why) in &p.left { s += &tr!("跳过：{n}（{}）\n", "Left out: {n} ({})\n", failed(why).trim_end_matches(['。', '.'])); }
+    s += &left(p);
     if !p.mark.is_empty() { s += &if p.asdeps { tr!("保留为依赖：{}\n", "Kept as dependencies: {}\n", names(&p.mark)) } else { tr!("标记为单独指定安装：{}\n", "Marked as explicitly installed: {}\n", names(&p.mark)) }; }
     s
 }

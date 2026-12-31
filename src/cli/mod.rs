@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use simaur::{Built, Fail, For, Item, Json, MANY, Options, Plan, Root, Step, Updates, Verdict};
+use simaur::{Built, Fail, For, Item, Json, MANY, Options, Part, Plan, Root, Shelf, Step, Updates, Verdict, Why};
 
 use args::{Args, What};
 use user::User;
@@ -22,7 +22,11 @@ extern "C" fn stop(_: i32) { STOP.store(true, Relaxed); }
 
 const USAGE: u8 = 2;
 const REFUSED: u8 = 3;
+/// Something has to be installed before the rest can be built.
+const WAITS: u8 = 17;
 const STOPPED: u8 = 130;
+/// What `build` ends with, for whoever looks later.
+const RESULT: &str = "packages.json";
 /// No end at all: something has changed meanwhile, and it has to be planned anew.
 const AGAIN: u8 = 255;
 /// After these nothing else is tried: nobody agreed, or it'd be the same again.
@@ -58,16 +62,22 @@ fn usage(s: &str) -> Over { wrong(s); Over(USAGE, Some(words::error("usage", &[s
 
 /// What has become of it.
 #[derive(Default)]
-struct Did { installed: Vec<(Item, For, Option<&'static str>)>, current: Vec<String>, unchecked: Vec<String>, marked: Vec<String>, removed: Vec<Item>, left: Vec<(String, Fail)>, failed: Vec<(String, Fail)> }
+struct Did { installed: Vec<(Item, For, Option<&'static str>)>, current: Vec<String>, unchecked: Vec<String>, marked: Vec<String>, removed: Vec<Item>, left: Vec<(String, Fail)>, failed: Vec<(String, Fail)>, /** What `build` was called for. */ builds: bool, /** What has to be there first. */ lacks: Vec<String>, packages: Vec<Json>, /** What goes for these. */ removes: Vec<Json> }
 impl Did {
     fn json(&self, log: Option<&Path>, error: Option<Json>) -> Json {
         let of = |i: &Item| [("name", (&i.name).into()), ("version", (&i.version).into())];
         let names = |v: &[String]| Json::from(v.iter().map(Json::from).collect::<Vec<_>>());
         let why = |v: &[(String, Fail)]| Json::from(v.iter().map(|(n, f)| [("name", n.into()), ("error", f.json())].into()).collect::<Vec<_>>());
-        [
+        let end = |log: Option<&Path>, error: Option<Json>| [("left", why(&self.left)), ("failed", why(&self.failed)), ("log", log.map_or(Json::Null, |p| (&*p.to_string_lossy()).into())), ("error", error.unwrap_or(Json::Null))];
+        if self.builds {
+            let all = [("format", 1u64.into()), ("lacks", names(&self.lacks)), ("packages", self.packages.clone().into()), ("remove", self.removes.clone().into()), ("current", names(&self.current)), ("unchecked", names(&self.unchecked))];
+            return Json::Map(all.into_iter().chain(end(log, error)).map(|(k, v)| (k.to_owned(), v)).collect());
+        }
+        let all = [
             ("format", 1u64.into()), ("installed", self.installed.iter().map(|(i, w, verdict)| { let m: Vec<(String, Json)> = of(i).into_iter().chain([("for", w.name().into())]).chain(verdict.map(|v| ("verdict", v.into()))).map(|(k, v)| (k.to_owned(), v)).collect(); Json::Map(m) }).collect::<Vec<_>>().into()), ("current", names(&self.current)), ("unchecked", names(&self.unchecked)), ("marked", names(&self.marked)),
-            ("removed", self.removed.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()), ("left", why(&self.left)), ("failed", why(&self.failed)), ("log", log.map_or(Json::Null, |p| (&*p.to_string_lossy()).into())), ("error", error.unwrap_or(Json::Null)),
-        ].into()
+            ("removed", self.removed.iter().map(|i| of(i).into()).collect::<Vec<_>>().into()),
+        ];
+        Json::Map(all.into_iter().chain(end(log, error)).map(|(k, v)| (k.to_owned(), v)).collect())
     }
 }
 
@@ -96,20 +106,21 @@ pub fn main() -> u8 {
         s.sa_sigaction = stop as *const () as usize;
         for n in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] { libc::sigaction(n, &s, std::ptr::null_mut()); }
     }
-    let does = matches!(a.what, What::Install | What::Update);
+    let builds = a.what == What::Build;
+    let does = builds || matches!(a.what, What::Install | What::Update);
     ASIDE.store(json && does, Relaxed);
     let (r, did) = match Run::new(a) {
-        Ok(mut r) => { let end = r.go(); let log = r.logged().map(Path::to_owned); (end, (std::mem::take(&mut r.did), log)) }
-        Err(e) => (Err(e), Default::default()),
+        Ok(mut r) => { let mut end = r.go(); if let Err(e) = r.note_down(&end) && end.is_ok() { end = Err(e); } let log = r.logged().map(Path::to_owned); (end, (std::mem::take(&mut r.did), log)) }
+        Err(e) => (Err(e), (Did { builds, ..Did::default() }, None)),
     };
     let (n, why) = match r { Ok(()) => (0, None), Err(Over(n, why)) => (n, why) };
     if json && does { tell(&did.0.json(did.1.as_deref(), why)); } else if json && let Some(why) = why { tell(&words::json(why)); }
     n
 }
 
-struct Run { did: Did, a: Args, o: Options, user: Option<User>, /** This program itself. */ me: PathBuf, log: Option<(PathBuf, File)> }
+struct Run { did: Did, /** Where what's built went. */ shelf: Option<Shelf>, a: Args, o: Options, user: Option<User>, /** This program itself. */ me: PathBuf, log: Option<(PathBuf, File)> }
 impl Run {
-    fn new(a: Args) -> Result<Run, Over> {
+    fn new(mut a: Args) -> Result<Run, Over> {
         let me = std::env::current_exe().map_err(Fail::from)?;
         let root = user::is_root();
         if a.user.is_some() && !root { return Err(usage(&tr!("只有以 root 身份运行时才能使用 --user。", "--user is only for root."))); }
@@ -120,6 +131,9 @@ impl Run {
         let cache = if root { "/var/cache/simaur".into() } else { var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache"))).ok_or_else(|| usage(&tr!("未设置 HOME。", "HOME isn't set.")))?.join("simaur") };
         let log = if a.quiet { Some(log(&cache)?) } else { None };
         let user = if root { Some(User::new(a.user.as_deref()).map_err(|e| Over::from(Fail::Other(e)))?) } else { None };
+        let builds = a.what == What::Build;
+        // Only what's in the AUR is built.
+        if builds { for n in &mut a.names { if !n.starts_with("aur/") { n.insert_str(0, "aur/"); } } }
         // Where root's builds work goes at the end, but this stays.
         let notes = cache.join("made");
         let mut o = Options::new(user.as_ref().and_then(|u| Some(u.room.as_ref()?.path().to_owned())).unwrap_or(cache));
@@ -129,7 +143,7 @@ impl Run {
         o.keeps = a.yes && !a.replace;
         if let Some(u) = &a.aur { o.aur = u.clone(); }
         if let Some(p) = &a.conf { o.settings(p, &STOP).map_err(|f| if f == Fail::Stopped { f.into() } else { usage(&tr!("无法读取 {}，或者它的内容无效。", "{} can't be read, or it isn't valid.", p.display())) })?; }
-        Ok(Run { did: Did::default(), a, o, user, me, log })
+        Ok(Run { did: Did { builds, ..Did::default() }, shelf: None, a, o, user, me, log })
     }
     fn go(&mut self) -> Result<(), Over> {
         match self.a.what {
@@ -179,6 +193,7 @@ impl Run {
             _ => {
                 self.shut_in()?;
                 let mut p = match self.a.dir.clone() { Some(d) => self.skipped(self.rooted(|| Plan::load(&d, self.a.id.as_deref()))?)?, None => simaur::plan(&self.a.names, &self.o, &STOP)? };
+                if self.did.builds && self.a.dir.is_some() && !p.is_still() { return Err(Fail::Changed.into()); }
                 if !p.aur.is_empty() && p.sandbox && !self.o.sandbox { return Err(Fail::Sandbox.into()); }
                 if !p.aur.is_empty() && self.a.sandbox && !p.sandbox { wrong(&tr!("安装计划不使用沙盒，请重新运行 simaur fetch。", "this was planned without a sandbox. Run simaur fetch again.")); return Err(Over::of(&Fail::Sandbox)); }
                 // What was saved was planned without anybody being asked. Once it's all there, nothing goes any more.
@@ -197,7 +212,7 @@ impl Run {
     /// Without those nobody wants after all.
     fn skipped(&self, p: Plan) -> Result<Plan, Fail> {
         if self.a.skip.is_empty() { return Ok(p); }
-        let of = |n: &String| p.aur.iter().find(|a| a.recipe.base == *n || a.packages.iter().any(|q| q.0 == *n)).map(|a| a.recipe.base.as_str());
+        let of = |n: &String| part(&p, n).map(|i| p.aur[i].recipe.base.as_str());
         let none: Vec<String> = self.a.skip.iter().filter(|n| of(n).is_none()).cloned().collect();
         if !none.is_empty() { return Err(Fail::Missing(none)); }
         let q = p.without(&self.a.skip.iter().filter_map(of).collect::<Vec<_>>(), &self.o, &STOP)?;
@@ -207,7 +222,8 @@ impl Run {
     }
     fn go_on(&mut self, p: &Plan) -> Result<(), Over> {
         for n in &p.unchecked { if !self.did.unchecked.contains(n) { self.did.unchecked.push(n.clone()); } }
-        let is_done = if self.a.dir.is_some() { p.is_done() } else { p.repository.is_empty() && p.aur.is_empty() && p.mark.is_empty() };
+        if self.did.builds && !p.aur.is_empty() && !(self.a.dir.is_some() && p.is_done()) { return self.make(p); }
+        let is_done = self.did.builds || if self.a.dir.is_some() { p.is_done() } else { p.repository.is_empty() && p.aur.is_empty() && p.mark.is_empty() };
         if !is_done { if self.a.dir.is_some() && !p.is_still() { return Err(Fail::Changed.into()); } return self.install(p); }
         if !p.unchecked.is_empty() { warn(&words::unchecked(&p.unchecked)); }
         // What was planned before may be there by now, which is as good.
@@ -255,11 +271,90 @@ impl Run {
         if !none.is_empty() { warn(&tr!("未能取得 VAUR 对以下软件包的判定：{}", "couldn't get VAUR's rating of: {}", none.join(" "))); }
     }
 
+    /// Whether nobody has to say first that they want it all the same.
+    fn is_allowed(&self, p: &Plan) -> Result<(), Over> {
+        let bad: Vec<String> = self.refused(p).iter().map(|a| a.packages[0].0.clone()).collect();
+        if bad.is_empty() { return Ok(()); }
+        let v = bad.join(" ");
+        wrong(&if self.did.builds { tr!("以下软件包被 VAUR 判定为不安全，未构建：{v}。如果仍要构建，请使用 --unsafe 指定。", "not built, as VAUR rated these unsafe: {v}. Name them with --unsafe to build them anyway.") } else { tr!("以下软件包被 VAUR 判定为不安全，未安装：{v}。如果仍要安装，请使用 --unsafe 指定。", "not installed, as VAUR rated these unsafe: {v}. Name them with --unsafe to install them anyway.") });
+        Err(Over::of(&Fail::Unsafe(bad)))
+    }
+    /// Builds all of it that can be with what's installed, and puts it into a folder. Nothing is installed: whoever wants the rest does that and comes back, and finds there what's done.
+    fn make(&mut self, p: &Plan) -> Result<(), Over> {
+        let only = self.a.only.as_ref().map(|n| part(p, n).ok_or_else(|| Fail::Missing(vec![n.clone()]))).transpose()?;
+        // Whoever takes one after the other says themselves what it is.
+        if only.is_none() { put(&words::build(p, colour())); self.warn_about(p); }
+        self.is_allowed(p)?;
+        let d = self.a.to.clone().unwrap_or_default();
+        let mut shelf = self.rooted(|| Shelf::open(&d)).map_err(|e| Over::from(match e.kind() { io::ErrorKind::WouldBlock => Fail::Other(tr!("另一个 simaur 正在使用 {}。", "another simaur is using {}.", d.display())), io::ErrorKind::DirectoryNotEmpty => Fail::Other(tr!("{} 不是空目录。", "{} isn't an empty folder.", d.display())), _ => e.into() }))?;
+        let r = self.make_all(p, only, &mut shelf);
+        self.shelf = Some(shelf);
+        r
+    }
+    /// Leaves the same in the folder that another program gets.
+    fn note_down(&self, end: &Result<(), Over>) -> Result<(), Over> {
+        let Some(s) = &self.shelf else { return Ok(()) };
+        let error = end.as_ref().err().and_then(|o| o.1.clone());
+        Ok(self.rooted(|| s.put(RESULT, &(self.did.json(self.logged(), error).write() + "\n"))).map_err(Fail::from)?)
+    }
+    fn make_all(&mut self, p: &Plan, only: Option<usize>, shelf: &mut Shelf) -> Result<(), Over> {
+        self.did.current.extend(p.current.iter().map(|i| i.name.clone()));
+        let mut built: Vec<Built> = self.rooted(|| p.aur.iter().filter_map(|a| shelf.take(a)).flatten().collect());
+        let todo: Vec<usize> = only.map_or_else(|| (0..p.aur.len()).collect(), |n| vec![n]).into_iter().filter(|n| !built.iter().any(|b| b.base == p.aur[*n].recipe.base)).collect();
+        // Those of the last time, after which something was only to be installed.
+        let (mut bad, todo): (Vec<(&Part, Fail)>, Vec<usize>) = (todo.iter().map(|n| &p.aur[*n]).filter(|a| shelf.gave_up(a)).map(|a| (a, Fail::Build { base: a.recipe.base.clone(), why: Why::Failed })).collect(), todo.iter().copied().filter(|n| !shelf.gave_up(&p.aur[*n])).collect());
+        self.did.lacks = p.wants(&todo)?;
+        let (mut waits, mut end, mut first) = (vec![], None, Vec::<String>::new());
+        let now: &[usize] = if self.did.lacks.is_empty() { &todo } else { &[] };
+        for (i, n) in now.iter().enumerate() {
+            let (a, base) = (&p.aur[*n], &p.aur[*n].recipe.base);
+            let v: Vec<&Built> = self.rooted(|| p.awaits(*n, &built).into_iter().filter(|b| !shelf.is_there(b)).collect());
+            if !v.is_empty() || p.needs(*n).iter().any(|m| waits.contains(m)) { waits.push(*n); first.extend(v.into_iter().map(|b| b.local.name.clone())); continue; }
+            if only.is_none() { note(&tr!("正在构建 {base}（{}/{}）", "building {base} ({}/{})", i + 1, now.len())); }
+            let had = built.len();
+            let (is_built, r) = match self.build(p, *n, &mut built) { Ok(()) => (true, self.rooted(|| shelf.keep(a, &built[had..]))), r => (false, r) };
+            // Where one can't be put, no other can.
+            if let Err(f) = r { wrong(&failed(&f)); let is_end = is_built || is_end(&f); if is_end { end = Some(f.clone()); } bad.push((a, f)); if is_end { break; } }
+        }
+        // It may have been cut off while it was put there.
+        self.rooted(|| built.retain(|b| shelf.path(b).exists()));
+        let ready: Vec<&Built> = self.rooted(|| p.done(&built).into_iter().filter(|b| !shelf.is_there(b) && (first.is_empty() || first.contains(&b.local.name))).collect());
+        let verdict = |b: &Built| p.aur.iter().find(|a| a.recipe.base == b.base).map_or("", |a| a.recipe.verdict.name());
+        self.did.packages = ready.iter().map(|b| [("name", (&b.local.name).into()), ("version", (&b.local.version).into()), ("file", (&*shelf.path(b).to_string_lossy()).into()), ("base", (&b.base).into()), ("for", p.why(b).name().into()), ("verdict", verdict(b).into()), ("size", b.size.into()), ("sum", (&b.sum).into())].into()).collect();
+        self.did.removes = p.remove.iter().filter(|g| ready.iter().any(|b| b.local.name == g.by)).map(|g| [("name", (&g.name).into()), ("version", (&g.version).into()), ("by", (&g.by).into()), ("automatic", g.automatic.into())].into()).collect();
+        self.did.failed = bad.iter().flat_map(|(a, f)| a.packages.iter().map(|q| (q.0.clone(), f.clone()))).collect();
+        let waits = !self.did.lacks.is_empty() || !waits.is_empty();
+        // Nobody would know what for.
+        if waits && self.did.lacks.is_empty() && ready.is_empty() && end.is_none() { return Err(Fail::Changed.into()); }
+        let failed: Vec<&Part> = bad.iter().filter(|b| waits && matches!(b.1, Fail::Build { why: Why::Failed, .. })).map(|b| b.0).collect();
+        self.rooted(|| shelf.give_up(&failed))?;
+        let names: Vec<&str> = if self.did.lacks.is_empty() { ready.iter().map(|b| b.local.name.as_str()).collect() } else { self.did.lacks.iter().map(String::as_str).collect() };
+        if only.is_none() && self.did.lacks.is_empty() && !ready.is_empty() { done(&tr!("已构建：{}", "built: {}", names.join(" "))); note(&tr!("软件包保存在 {}", "the packages are in {}", self.a.to.as_deref().unwrap_or(Path::new("")).display())); }
+        if end.is_none() && waits {
+            // Another program knows that by the code.
+            if !self.a.json { warn(&if self.did.lacks.is_empty() { tr!("其余软件包需要以上软件包，请安装它们，然后重新运行同一条命令。", "the rest needs these packages. Install them, then run the same command again.") } else { tr!("构建需要以下软件包，请安装它们，然后重新运行同一条命令：{}", "these packages are needed first. Install them, then run the same command again: {}", names.join(" ")) }); }
+            return Err(Over(WAITS, Some(words::error("waits", &names))));
+        }
+        match end.as_ref().or(bad.first().map(|b| &b.1)) { Some(f) => { self.say_log(); Err(Over::of(f)) } None => Ok(()) }
+    }
+    /// Builds one of them, and says what there's to say about that.
+    fn build(&mut self, p: &Plan, n: usize, built: &mut Vec<Built>) -> Result<(), Fail> {
+        if let Some(u) = &mut self.user { u.is_known(); }
+        let (had, log) = (built.len(), self.log.as_ref().map(|l| &l.1));
+        let tells = &mut |s: Step| match s {
+            Step::Says(b) => { match log { Some(mut l) => l.write_all(b), None if is_aside() => io::stderr().write_all(b), None => io::stdout().write_all(b).and_then(|()| io::stdout().flush()) }.ok(); }
+            Step::Made(n) => { self.rooted(|| n.keep(&self.o)).ok(); }
+            _ => {}
+        };
+        p.build(n, built, &self.o, &STOP, tells)?;
+        for b in &built[had..] { for o in &b.odd { warn(&words::odd(&b.local, o)); } }
+        Ok(())
+    }
+
     fn install(&mut self, p: &Plan) -> Result<(), Over> {
         put(&words::plan(p, colour()));
         self.warn_about(p);
-        let bad: Vec<String> = self.refused(p).iter().map(|a| a.packages[0].0.clone()).collect();
-        if !bad.is_empty() { wrong(&tr!("以下软件包被 VAUR 判定为不安全，未安装：{}。如果仍要安装，请使用 --unsafe 指定。", "not installed, as VAUR rated these unsafe: {}. Name them with --unsafe to install them anyway.", bad.join(" "))); return Err(Over::of(&Fail::Unsafe(bad))); }
+        self.is_allowed(p)?;
         if !self.a.yes { ask()?; }
         // Once this runs, nobody cleans up any more. Until then what was there may have gone, as somebody else had only built with it.
         let mut root = Root::start(&mut self.as_root()?, &STOP).map_err(|f| { let o = Over::from(f); self.say_log(); o })?;
@@ -300,12 +395,7 @@ impl Run {
         }
         for (n, part) in p.aur.iter().enumerate() {
             note(&tr!("正在构建 {}（{}/{}）", "building {} ({}/{})", part.recipe.base, n + 1, p.aur.len()));
-            if let Some(u) = &mut self.user { u.is_known(); }
-            let had = built.len();
-            let log = self.log.as_ref().map(|l| &l.1);
-            let tells = &mut |s: Step| match s { Step::Says(b) => { match log { Some(mut l) => l.write_all(b), None if is_aside() => io::stderr().write_all(b), None => io::stdout().write_all(b).and_then(|()| io::stdout().flush()) }.ok(); } Step::Made(n) => { self.rooted(|| n.keep(&self.o)).ok(); } _ => {} };
-            let r = p.build(n, built, &self.o, &STOP, tells).and_then(|()| {
-                for b in &built[had..] { for o in &b.odd { warn(&words::odd(&b.local, o)); } }
+            let r = self.build(p, n, built).and_then(|()| {
                 if let Some(a) = p.after(n, built) {
                     note(&tr!("正在安装 {}", "installing {}", a.want.iter().map(|w| w.0.name.as_str()).collect::<Vec<_>>().join(" ")));
                     root.run(&a, &STOP, tell)?;
@@ -314,7 +404,7 @@ impl Run {
                 Ok(())
             });
             // What others need may still be built if one of them can't be, unless nothing can.
-            if let Err(f) = r.map_err(say) { let end = matches!(f, Fail::Stopped | Fail::Space | Fail::Locked | Fail::Sandbox | Fail::Root | Fail::Lost); bad.push((part.recipe.base.clone(), f.clone())); if end { return Err(f); } }
+            if let Err(f) = r.map_err(say) { let end = is_end(&f); bad.push((part.recipe.base.clone(), f.clone())); if end { return Err(f); } }
         }
         bad.first().map_or(Ok(()), |b| Err(b.1.clone()))
     }
@@ -328,6 +418,10 @@ impl Run {
 }
 /// A log of nothing would only take the place of one that says something.
 impl Drop for Run { fn drop(&mut self) { if let Some((p, f)) = self.log.take() && f.metadata().is_ok_and(|m| m.len() == 0) { self.rooted(|| { fs::remove_file(&p).ok(); p.parent().map(fs::remove_dir); }); } } }
+/// Whether nothing else can be built either after that.
+fn is_end(f: &Fail) -> bool { matches!(f, Fail::Stopped | Fail::Space | Fail::Locked | Fail::Sandbox | Fail::Root | Fail::Lost) }
+/// Which part it is, by the name of its recipe or of one of its packages.
+fn part(p: &Plan, n: &str) -> Option<usize> { p.aur.iter().position(|a| a.recipe.base == n).or_else(|| p.aur.iter().position(|a| a.packages.iter().any(|q| q.0 == n))) }
 /// Whether it's to go on. Only somebody at a terminal can say so.
 fn ask() -> Result<(), Over> {
     if !io::stdin().is_terminal() { wrong(&tr!("无法在非交互环境中确认安装，请使用 --yes。", "can't ask without a terminal. Use --yes.")); return Err(refused()); }

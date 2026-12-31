@@ -2,7 +2,7 @@
 
 > <sub>本文档由 Anthropic 的 Claude Opus 5.6 生成。</sub>
 
-`plan`、`fetch`、`updates`、`install` 和 `update` 使用 `--json` 时，向标准输出写入一行 JSON，出错和取消时也是如此。提示和错误信息写入标准错误。
+`plan`、`fetch`、`build`、`updates`、`install` 和 `update` 使用 `--json` 时，向标准输出写入一行 JSON，出错和取消时也是如此。提示和错误信息写入标准错误。
 
 `format` 是格式的版本，目前为 `1`。已有字段的含义改变时，这个数字会增加；增加新的字段时，它保持不变，因此请忽略你不认识的字段。
 
@@ -37,7 +37,8 @@
       "reason": "",
       "packages": [{ "name": "caffeine-ng", "for": "asked" }],
       "needs": ["python-pulsectl"],
-      "files": [{ "path": "PKGBUILD", "size": 1542, "runs": false }]
+      "files": [{ "path": "PKGBUILD", "size": 1542, "runs": false }],
+      "lacks": ["scdoc"]
     }
   ],
   "remove": [{ "name": "caffeine", "version": "2.9-1", "by": "caffeine-ng", "automatic": false }],
@@ -94,6 +95,7 @@
 | `reason` | 判定为不安全的原因，否则为空字符串 |
 | `needs` | 构建或运行时需要的软件包基础，它们也在 `aur` 中。你可以用它显示依赖关系 |
 | `files` | 全部构建文件，`runs` 表示文件可执行 |
+| `lacks` | 构建和运行时需要、但是没有安装，并且不由 `aur` 中的软件包提供的依赖。内容与构建文件中的写法相同，例如 `java-runtime>=17`。如果构建过程需要编译，还可能有 `base-devel`；如果只需要打包，则是 `fakeroot` 和 `binutils` |
 
 ### 修改历史
 
@@ -179,6 +181,46 @@
 
 如果 simaur 在安装开始之前停止，例如没有得到确认，`installed`、`removed` 和 `failed` 就是空的。
 
+## 构建的结果
+
+`build` 输出以下内容，并把它保存为目录中的 `packages.json`。构建计划和 makepkg 的输出都写入标准错误，或者使用 `--quiet` 写入日志：
+
+```json
+{
+  "format": 1,
+  "lacks": [],
+  "packages": [
+    {
+      "name": "caffeine-ng",
+      "version": "4.3.2-2",
+      "file": "/home/u/packages/caffeine-ng-4.3.2-2-any.pkg.tar.zst",
+      "base": "caffeine-ng",
+      "for": "asked",
+      "verdict": "safe",
+      "size": 149433,
+      "sum": "4aa837a283b77bcb940aa8548ba459da306a50bb2117e37d9ea2d02163f87349"
+    }
+  ],
+  "remove": [{ "name": "caffeine", "version": "2.9-1", "by": "caffeine-ng", "automatic": false }],
+  "current": [],
+  "unchecked": [],
+  "left": [],
+  "failed": [],
+  "log": null,
+  "error": null
+}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `lacks` | 需要先从软件库安装的依赖，可以直接传给 `pacman -S --needed --asdeps`。内容通常与构建文件中的写法相同，因此 pacman 可以询问由哪个软件包提供。如果你使用了 `--prefer` 并且 pacman 会选择其他软件包，它就是计划选用的软件包 |
+| `packages` | 现在需要安装的软件包，请使用一条 `pacman -U` 命令一起安装。已安装的软件包，以及在沙盒中只用于构建的软件包，不在其中。`for` 和 `verdict` 与安装计划中的含义相同，`sum` 是文件的 SHA-256 校验值 |
+| `remove` | 安装 `packages` 时，因为冲突而要移除的已安装软件包，与安装计划中的含义相同。这时 pacman 会询问 |
+| `current`、`unchecked`、`left` | 与[安装和更新的结果](#安装和更新的结果)中的含义相同 |
+| `failed` | 构建失败的软件包和原因 |
+
+如果需要先安装依赖才能继续，退出代码为 17，`error` 的 `kind` 为 `waits`。这时 `lacks` 和 `packages` 中有一个不为空，它包含需要安装的全部内容。如果有软件包构建失败，`packages` 仍然包含其他可以安装的软件包。
+
 ## 错误
 
 `plan`、`fetch` 和 `updates` 出错时输出以下内容，退出代码见[命令](command.md#退出代码)。如果命令或选项有误，所有命令都输出这样的内容：
@@ -200,6 +242,7 @@
 | `removes` | 需要移除其他软件包的软件包、要移除的已安装软件包。只在使用 `--yes` 时出现 | 16 |
 | `outdated` | 需要先更新的软件包，可能为空 | 13 |
 | `recipe` | 构建文件无效的软件包基础 | 15 |
+| `waits` | 需要先安装的依赖或者软件包，只在使用 `build` 时出现 | 17 |
 | `offline` | 空 | 7 |
 | `server` | 没有返回有效内容的服务器 | 7 |
 | `sandbox` | 空 | 14 |

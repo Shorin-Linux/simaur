@@ -5,6 +5,9 @@ simaur：从 AUR 和软件库安装软件包
   simaur install --from 目录   安装 fetch 保存的内容
   simaur plan 软件包…          显示安装计划，不进行安装
   simaur fetch 软件包… 目录    将安装计划和构建文件保存到目录
+  simaur build 软件包… 目录    构建 AUR 软件包并保存到目录，不进行安装
+  simaur build --from 目录 目录
+                               构建 fetch 保存的内容
   simaur updates               列出可更新的 AUR 软件包
   simaur update                更新 AUR 软件包
 
@@ -27,6 +30,7 @@ simaur：从 AUR 和软件库安装软件包
       --sudo 程序              用于取得 root 权限的程序，默认为 sudo
       --user 用户              以 root 身份运行时，用于构建的用户，默认使用临时用户
       --skip 软件包            与 --from 一起使用，跳过这个 AUR 软件包，可多次使用
+      --only 软件包            与 build --from 一起使用，只构建这个 AUR 软件包
       --id 校验值              与 --from 一起使用，保存的内容有改动时停止
       --json                   以 JSON 格式输出
       --history                与 --json 一起使用，包含构建文件的修改历史
@@ -37,4 +41,4 @@ simaur：从 AUR 和软件库安装软件包
   0 成功  1 其他错误  2 用法错误  3 未同意安装  4 未找到软件包  5 软件包不安全
   6 依赖或冲突  7 网络错误  8 构建失败  9 未取得 root 权限  10 数据库已锁定
   11 磁盘空间不足  12 内容与计划不符  13 需要先更新系统  14 沙盒不可用
-  15 构建文件无效  16 需要移除已安装的软件包  130 已取消
+  15 构建文件无效  16 需要移除已安装的软件包  17 需要先安装依赖  130 已取消
