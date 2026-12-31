@@ -63,11 +63,13 @@ pub fn remember(o: &Options) -> io::Result<()> { let v = read(&file(o)); if v.is
 
 /// What the copy says about these, as far as it has them in just that state.
 pub fn copied(v: &[&Found], ask: &Ask, end: Instant) -> Vec<Origin> {
-    let v: Vec<&&Found> = v.iter().filter(|f| ask.o.aur == AUR && (now() as u64).saturating_sub(f.changed) > BEHIND).collect();
+    let v: Vec<&&Found> = v.iter().filter(|f| ask.o.aur == AUR && is_branch(&f.base) && (now() as u64).saturating_sub(f.changed) > BEHIND).collect();
     if v.is_empty() { return vec![]; }
     let bases: Vec<String> = v.iter().map(|f| format!("refs/heads/{}", f.base)).collect();
     fetched(bases, ask, end.min(Instant::now() + SOON)).unwrap_or_default().into_iter().filter_map(|i| Some(Origin::new(v.iter().find(|f| f.base == i.base && f.version == i.version)?, &i))).collect()
 }
+/// Git won't have the others as one, and then says nothing about any.
+fn is_branch(base: &str) -> bool { !base.contains("..") && !base.ends_with('.') && !base.ends_with(".lock") }
 fn fetched(mut all: Vec<String>, ask: &Ask, end: Instant) -> Option<Vec<Info>> {
     let room = Room::new(&ask.o.cache).ok()?;
     let (d, time) = (room.path(), || within(SOON, Some(end)));
@@ -93,6 +95,14 @@ mod tests {
     use super::*;
     use crate::info::tests::info;
     use crate::recipe::tests::found;
+    /// Whatever the AUR may call something, git takes it for one, or it isn't asked for.
+    #[test]
+    fn each_is_a_branch() {
+        for b in ["a", "a-git", "c++-git", "a@b", "@", "_a", "1.0.x_y", "lock", "a.locks", "a..b", "a.", "a.lock", ".."] {
+            let git = std::process::Command::new("git").args(["check-ref-format", &format!("refs/heads/{b}")]).status().unwrap().success();
+            assert_eq!((is_name(b) || b == "..", is_branch(b)), (true, git), "{b}");
+        }
+    }
     #[test]
     fn what_is_kept_is_read_back() {
         let t = tempfile::tempdir().unwrap();
