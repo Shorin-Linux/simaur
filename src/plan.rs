@@ -198,7 +198,7 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     let l = pacman::locals();
     let mut p = Plan { names: own.to_vec(), vaur: ask.o.vaur, sandbox: ask.o.sandbox, asdeps: w.asdeps, rebuild: ask.o.rebuild, ..Default::default() };
     let (mut far, mut asked, mut targets, mut missing): (Vec<Found>, Vec<String>, Vec<String>, Vec<String>) = (vec![], vec![], vec![], own.iter().filter(|n| !is_name(n)).cloned().collect());
-    let some = pacman::serve(&own.iter().filter(|n| is_name(n) && !w.far.contains(n)).cloned().collect::<Vec<_>>())?.0;
+    let some = pacman::serve(&own.iter().filter(|n| is_name(n) && !w.far.contains(n)).cloned().collect::<Vec<_>>())?.some;
     let there = pacman::there(&some)?;
     let mut rest: Vec<String> = own.iter().filter(|n| is_name(n) && !there.contains(n)).cloned().collect();
     let groups = pacman::groups(&rest.iter().filter(|n| some.contains(n)).cloned().collect::<Vec<_>>());
@@ -251,7 +251,8 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     let first = with(&targets, &others, &[])?;
     // What pacman would choose for these isn't sure yet, so whoever else needs some of that says so.
     let base: Vec<Local> = l.iter().cloned().chain(first.iter().filter(|f| targets.contains(&f.item.name)).map(|f| f.local.clone())).collect();
-    let mut served: Vec<String> = vec![];
+    // As with makepkg, a group is nothing that can be needed: installing it wouldn't change that it's missing.
+    let (mut served, mut grouped): (Vec<String>, Vec<String>) = (vec![], vec![]);
     loop {
         if ask.stop.load(Relaxed) { return Err(Fail::Stopped.into()); }
         let lacks: Vec<(String, String)> = needs(&p.aur, &base).into_iter().filter(|d| !served.contains(&d.0)).collect();
@@ -262,11 +263,18 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
         let lacking = |parts: &[Part], d: &str| No { of: lead(parts, &asked, &[&by(d)]), why: Fail::Needs { what: clean(d), by: by(d) } };
         // What can't be a package's name won't be found anywhere, and nobody is asked for it.
         if let Some((d, _)) = lacks.iter().find(|d| !is_need(&d.0)) { return Err(lacking(&p.aur, d)); }
-        let (some, rest) = pacman::serve(&lacks.iter().map(|d| d.0.clone()).collect::<Vec<_>>())?;
+        let (asked_for, mut rest): (Vec<String>, Vec<String>) = lacks.iter().map(|d| d.0.clone()).partition(|d| !grouped.contains(d));
+        let pacman::Served { mut some, none, groups: known } = pacman::serve(&asked_for)?;
+        rest.extend(none);
+        let is_known = known.is_some();
+        for d in known.into_iter().flatten() { some.retain(|s| *s != d); grouped.push(d.clone()); rest.push(d); }
+        if rest.is_empty() { served.extend(some); break; }
+        // Meanwhile it's looked which of the others are only groups. They're among the rest the next time.
+        let (found, known) = std::thread::scope(|s| { let t = (!is_known).then(|| s.spawn(|| pacman::serve(&some))); (ask.find(&rest), t.map(|t| t.join().unwrap_or(Err(Fail::Stopped)))) });
+        if let Some(v) = known.transpose()?.and_then(|k| k.groups) { some.retain(|s| !v.contains(s)); grouped.extend(v); }
         served.extend(some);
-        if rest.is_empty() { break; }
         let mut new = vec![];
-        for (d, v) in rest.iter().zip(ask.find(&rest)?) {
+        for (d, v) in rest.iter().zip(found?) {
             if v.len() > 1 { p.choices.push(Choice { need: d.clone(), by: by(d), from: v.iter().map(|f| Offer { repo: "aur".into(), name: f.name.clone(), version: f.version.clone(), votes: f.votes }).collect() }); }
             new.push(v.into_iter().next().ok_or_else(|| lacking(&p.aur, d))?);
         }

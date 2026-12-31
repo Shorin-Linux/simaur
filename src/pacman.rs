@@ -82,14 +82,21 @@ fn planned(s: &str) -> Option<Vec<Far>> {
         Some(Far { size: size.parse().unwrap_or(0), file: file.into(), local: Local { name: name.into(), version: version.into(), conflicts: words(conflicts), provides: words(provides), depends: words(depends) }, replaces: words(replaces), item })
     }).collect()
 }
-/// Which of these needs a repository serves, and which none does. The name of a package is one, and a group's.
-pub fn serve(needs: &[String]) -> Result<(Vec<String>, Vec<String>), Fail> {
-    if needs.is_empty() { return Ok((vec![], vec![])); }
-    let Err(e) = said(&["-Sddp", "--print-format", "%n"], needs) else { return Ok((needs.to_vec(), vec![])) };
+/// Which needs a repository serves, by the name of a package or a group's as well, and which none does.
+pub struct Served { pub some: Vec<String>, pub none: Vec<String>, /** Those of the first that are only a group's name. It only shows if there are none of the others. */ pub groups: Option<Vec<String>> }
+pub fn serve(needs: &[String]) -> Result<Served, Fail> {
+    if needs.is_empty() { return Ok(Served { some: vec![], none: vec![], groups: Some(vec![]) }); }
+    let e = match said(&["-Sddp", "--print-format", "%n|%v|%P"], needs) { Ok(s) => return Ok(Served { some: needs.to_vec(), none: vec![], groups: Some(unserved(&s, needs)) }), Err(e) => e };
     // It names all of those at once.
     let gone: Vec<&str> = e.lines().filter_map(|l| l.split_once("target not found: ")).map(|x| x.1.trim()).collect();
     if gone.is_empty() { return Err(failed(&e)); }
-    Ok(needs.iter().cloned().partition(|d| !gone.contains(&d.as_str())))
+    let (some, none) = needs.iter().cloned().partition(|d| !gone.contains(&d.as_str()));
+    Ok(Served { some, none, groups: None })
+}
+/// What none of these packages is or provides, which pacman lists one per line.
+fn unserved(s: &str, needs: &[String]) -> Vec<String> {
+    let v: Vec<Local> = s.lines().filter_map(|l| { let mut w = l.split('|'); Some(Local { name: w.next()?.into(), version: w.next()?.into(), provides: w.next()?.split_whitespace().map(str::to_owned).collect(), ..Default::default() }) }).collect();
+    needs.iter().filter(|d| !v.iter().any(|l| l.serves(d))).cloned().collect()
 }
 /// All packages in the repositories that provide something, each with its repository, in pacman's order. pacman itself would only say it for one name after the other, and takes longer for that.
 pub fn providers() -> Vec<(String, Local)> {
@@ -180,6 +187,11 @@ pub mod tests {
         let one = |n: &str, more: &str| format!("%FILENAME%\n{n}.zst\n\n%NAME%\n{n}\n\n%VERSION%\n1-1\n\n{more}");
         let s = one("a", "%PROVIDES%\ncron\nx=2\n\n") + &one("b", "%DESC%\nx\n\n") + &one("-c", "%PROVIDES%\ncron\n") + &one("d", "%PROVIDES%\ncron=3\n");
         assert_eq!(provided(s.as_bytes()), [l("a", "1-1", &[], &["cron", "x=2"], &[]), l("d", "1-1", &[], &["cron=3"], &[])]);
+    }
+    #[test]
+    fn a_group_serves_nothing() {
+        let needs = ["o-grp", "a", "sh", "lib.so=1", "b>=2", "b<2"].map(str::to_owned);
+        assert_eq!(unserved("a|1-1|\nbash|5-1|sh\nc|1-1|lib.so=1-64 lib.so=1\nb|2-1|\n", &needs), ["o-grp", "b<2"]);
     }
     #[test]
     fn plans() {

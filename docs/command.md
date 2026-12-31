@@ -141,13 +141,19 @@ simaur build downgrade yay-bin ./packages
 - 在沙盒中构建时，AUR 中的依赖不需要先安装。因此最多安装两次：构建之前安装软件库中的依赖，构建之后安装全部软件包。
 - 在沙盒外构建时，如果一个软件包需要另一个 AUR 软件包，就需要先安装已构建的那一个。
 
-以下脚本适用于全部情况：
+以下脚本适用于全部情况。如果 simaur 再次要求安装相同的软件包，说明它们没有安装成功，例如你在 pacman 中选择了不安装 `IgnorePkg` 列出的软件包，这时脚本就停止：
 
 ```bash
+before=
 while :; do
     result=$(simaur build --json downgrade yay-bin ./packages); code=$?
     mapfile -t lacks < <(jq -r '.lacks[]' <<< "$result")
     mapfile -t files < <(jq -r '.packages[].file' <<< "$result")
+    if [ $code = 17 ]; then
+        now="${lacks[*]} ${files[*]}"
+        if [ "$now" = " " ] || [ "$now" = "$before" ]; then echo "未能安装：$now" >&2; exit 1; fi
+        before=$now
+    fi
     # 尚未安装的依赖，安装之后标记为依赖。
     mapfile -t deps < <(jq -r '.packages[] | select(.for != "asked").name' <<< "$result" | xargs -r pacman -T)
     if [ ${#lacks[@]} -gt 0 ]; then sudo pacman -S --needed --asdeps "${lacks[@]}" || exit; fi
@@ -160,6 +166,8 @@ done
 `packages` 只包含现在需要安装的软件包，格式见 [json.md](json.md#构建的结果)。同样的内容也保存在目录中的 `packages.json`。
 
 再次运行时，如果构建文件没有改变，目录中已有的软件包就不会重新构建，被中断或者有软件包构建失败之后也是如此。如果系统在此期间更新过，请先删除这个目录，因为已构建的软件包使用的是更新之前的库。同一个目录不能由两个 simaur 同时使用。
+
+以 root 身份运行时，请使用其他用户不能写入的目录，例如 `/root` 中的目录。如果其他用户能写入这个目录，他们就可以替换软件包，而你会以 root 身份安装它们。
 
 使用 `--from` 可以构建 `simaur fetch` 保存的内容，`--id` 和 `--skip` 的作用与 `install` 中相同。如果你的程序自己显示进度，可以使用 `--only` 按照安装计划中的顺序逐个构建：
 
