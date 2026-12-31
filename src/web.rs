@@ -10,7 +10,7 @@ use crate::process::{Room, command, run};
 
 /// What came instead.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Miss { /** The server says there's no such thing. */ Gone, /** It answers, but with nothing of use. */ Server, /** Nobody answers. */ Down }
+pub enum Miss { /** The server says there's no such thing. */ Gone, /** It answers, but with nothing of use. */ Server, /** It has been asked too much. */ Busy, /** Nobody answers. */ Down }
 
 /// What an answer may have, in bytes, and how long one may take, in seconds.
 const MOST: usize = 4 << 20;
@@ -45,7 +45,7 @@ pub fn get(urls: &[String], room: &Room, stop: &AtomicBool, end: Option<Instant>
 }
 /// So long, or as long as there is.
 pub fn within(long: Duration, end: Option<Instant>) -> Duration { end.map_or(long, |e| e.saturating_duration_since(Instant::now()).min(long)) }
-fn answer(code: usize, end: usize) -> Result<(), Miss> { match code { 200 if end == 0 => Ok(()), 404 | 410 => Err(Miss::Gone), 0 => Err(Miss::Down), 200 if end != 63 => Err(Miss::Down), _ => Err(Miss::Server) } }
+fn answer(code: usize, end: usize) -> Result<(), Miss> { match code { 200 if end == 0 => Ok(()), 404 | 410 => Err(Miss::Gone), 429 => Err(Miss::Busy), 0 => Err(Miss::Down), 200 if end != 63 => Err(Miss::Down), _ => Err(Miss::Server) } }
 /// Whatever comes out of it, no file gets larger than `most`.
 fn bounded(c: &mut Command, most: usize) {
     let most = libc::rlimit { rlim_cur: most as u64, rlim_max: most as u64 };
@@ -66,7 +66,7 @@ mod tests {
     }
     #[test]
     fn why_nothing_came() {
-        for (a, m) in [((200, 0), Ok(())), ((404, 0), Err(Miss::Gone)), ((502, 0), Err(Miss::Server)), ((403, 0), Err(Miss::Server)), ((0, 6), Err(Miss::Down)), ((200, 28), Err(Miss::Down)), ((200, 63), Err(Miss::Server))] { assert_eq!(answer(a.0, a.1), m, "{a:?}"); }
+        for (a, m) in [((200, 0), Ok(())), ((404, 0), Err(Miss::Gone)), ((502, 0), Err(Miss::Server)), ((403, 0), Err(Miss::Server)), ((429, 0), Err(Miss::Busy)), ((0, 6), Err(Miss::Down)), ((200, 28), Err(Miss::Down)), ((200, 63), Err(Miss::Server))] { assert_eq!(answer(a.0, a.1), m, "{a:?}"); }
         assert_eq!(escape("libstdc++.so=6-64"), "libstdc%2B%2B.so%3D6-64");
     }
 }

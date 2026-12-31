@@ -2,7 +2,8 @@
 //!
 //! VAUR has looked through many of them. What it has found harmless is taken from there, in just the state it has looked at. Everything else comes from the AUR, and so does that if VAUR can't hand it out.
 
-use std::collections::{HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::fs::{self, File as Open};
 use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -18,7 +19,7 @@ use crate::fresh::State;
 use crate::history::History;
 use crate::info::{Info, finds_version};
 use crate::json::Json;
-use crate::process::{Room, command, run, said, watched};
+use crate::process::{Room, begins, command, run, said, watched};
 use crate::vaur::{SOON, VAUR, Verdict, judged};
 use crate::versions::{compare, fits, wish};
 use crate::web::{self, Miss, escape, within};
@@ -35,6 +36,9 @@ const DEEP: usize = 4;
 const LONG: Duration = Duration::from_secs(120);
 const LATE: Duration = Duration::from_secs(5);
 const HERE: Duration = Duration::from_secs(20);
+const SHORT: Duration = Duration::from_secs(10);
+/// As much of what many of them say about themselves is read, in bytes.
+const INFOS: usize = 8 << 20;
 /// As many repositories are fetched at once.
 const ONCE: usize = 8;
 /// As many names go into one question.
@@ -101,14 +105,14 @@ pub fn read(d: &Path) -> Option<Vec<File>> {
 pub fn is_address(s: &str) -> bool { s.strip_prefix("https://").is_some_and(|r| !r.is_empty() && !r.starts_with('/')) && !s.ends_with('/') && s.len() < 1000 && s.bytes().all(|b| b.is_ascii_graphic() && !b"\"'<>\\^`{|}?#@".contains(&b)) }
 /// Where a package's recipe is, and what's known about it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Found { pub name: String, pub base: String, pub version: String, pub provides: Vec<String>, pub votes: u64, pub verdict: Verdict, /** VAUR's, and the state that was looked at. */ pub commit: Option<String>, /** The AUR's whole answer. */ pub about: Option<Json> }
+pub struct Found { pub name: String, pub base: String, pub version: String, pub provides: Vec<String>, pub votes: u64, pub verdict: Verdict, /** VAUR's, and the state that was looked at. */ pub commit: Option<String>, /** When it was last changed there, in seconds. */ pub changed: u64, /** The AUR's whole answer. */ pub about: Option<Json> }
 impl Found {
     fn serves(&self, dep: &str) -> bool { fits(&self.name, &self.version, &self.provides, dep) }
     fn read(j: &Json, verdict: Verdict, commit: Option<String>) -> Option<Found> {
         let (name, version) = (j.text("Name")?, j.text("Version")?);
         let base = j.text("PackageBase").unwrap_or(name);
         let provides = j.list("Provides").iter().filter_map(|p| if let Json::Text(t) = p { Some(t.clone()) } else { None }).collect();
-        (is_name(name) && is_name(base) && is_version(version)).then(|| Found { name: name.into(), base: base.into(), version: version.into(), provides, votes: j.number("NumVotes").unwrap_or(0.0) as u64, verdict, commit, about: None })
+        (is_name(name) && is_name(base) && is_version(version)).then(|| Found { name: name.into(), base: base.into(), version: version.into(), provides, votes: j.number("NumVotes").unwrap_or(0.0) as u64, verdict, commit, changed: j.number("LastModified").unwrap_or(0.0) as u64, about: None })
     }
 }
 /// What the AUR has of that name, and VAUR if that has found it harmless.
@@ -130,7 +134,7 @@ impl Both {
 }
 /// What has been found out so far: what there is by a name, who provides something, the recipes, by their bases, and whether the projects of installed ones have changed.
 #[derive(Default)]
-pub struct Known { pub moved: HashMap<String, State>, /** Bases of which the AUR shows no page. */ pub pageless: HashSet<String>, /** The AUR didn't answer as it should when it was asked for one. */ pub no_page: Option<Miss>, names: HashMap<String, Both>, provide: HashMap<String, Vec<u8>>, recipes: HashMap<String, Result<Arc<Recipe>, Fail>> }
+pub struct Known { pub moved: HashMap<String, State>, /** What the AUR said instead of the recipes it was asked for, if it was none of them, or that it has been asked too much. */ pub no_recipe: Option<Fail>, names: HashMap<String, Both>, provide: HashMap<String, Vec<u8>>, recipes: HashMap<String, Result<Arc<Recipe>, Fail>> }
 /// Who asks, and where. Nothing is asked for twice.
 pub struct Ask<'a> { pub o: &'a Options, pub room: &'a Room, pub stop: &'a AtomicBool, known: Mutex<Known>, /** When it's over with asking, if there's such an end. */ pub end: Option<Instant>, /** Nobody is asked, and there's no more than what's known. */ alone: bool }
 impl<'a> Ask<'a> {
@@ -141,14 +145,14 @@ impl<'a> Ask<'a> {
     pub fn alone<'r>(o: &'a Options, room: &'a Room, stop: &'a AtomicBool, v: impl Iterator<Item = &'r Arc<Recipe>>) -> Self {
         let mut k = Known::default();
         for r in v {
-            for n in r.info.packages() { k.names.insert(n.into(), Both { aur: Some(Found { name: n.into(), base: r.base.clone(), version: r.info.version.clone(), provides: r.info.of(n, "provides"), votes: 0, verdict: r.verdict.clone(), commit: None, about: None }), vaur: None, verdict: r.verdict.clone(), failed: false, half: false }); }
+            for n in r.info.packages() { k.names.insert(n.into(), Both { aur: Some(Found { name: n.into(), base: r.base.clone(), version: r.info.version.clone(), provides: r.info.of(n, "provides"), votes: 0, verdict: r.verdict.clone(), commit: None, changed: 0, about: None }), vaur: None, verdict: r.verdict.clone(), failed: false, half: false }); }
             k.recipes.insert(r.base.clone(), Ok(r.clone()));
         }
         Ask { o, room, stop, known: Mutex::new(k), end: None, alone: true }
     }
     pub fn known(&self) -> MutexGuard<'_, Known> { self.known.lock().unwrap_or_else(|e| e.into_inner()) }
     fn is_stopped(&self) -> bool { self.stop.load(Relaxed) }
-    pub fn missed(&self, m: Miss, who: &str) -> Fail { if self.is_stopped() { Fail::Stopped } else if m == Miss::Down { Fail::Offline } else { Fail::Server(who.trim_start_matches("https://").into()) } }
+    fn missed(&self, m: Miss, who: &str) -> Fail { if self.is_stopped() { Fail::Stopped } else { let who = who.trim_start_matches("https://").to_owned(); match m { Miss::Down => Fail::Offline, Miss::Busy => Fail::Busy(who.split_once('/').map_or(who.as_str(), |w| w.0).into()), _ => Fail::Server(who) } } }
     /// Those of these packages that there are, each by the state to take. `need` is what each has to be, which is its name at least.
     pub fn look(&self, needs: &[(String, String)]) -> Result<HashMap<String, Found>, Fail> { match self.seek(needs) { (out, None) => Ok(out), (_, Some(f)) => Err(f) } }
     /// The same, and why it can't be told of the others whether there are such.
@@ -243,9 +247,13 @@ impl<'a> Ask<'a> {
         if !git(d, &["init", "-q", "--bare", "--template=", "r.git"]).status()?.success() { return Err(Fail::Other("git init".into())); }
         let url = format!("{}/{}.git", if f.commit.is_some() { VAUR } else { &self.o.aur }, f.base);
         let fetch = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=256", "-c", if f.commit.is_some() { "http.lowSpeedTime=5" } else { "http.lowSpeedTime=30" }, "-c", "http.userAgent=simaur", "-c", "credential.helper=", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance"];
+        // Whoever doesn't wait for all of it doesn't wait that long for one either.
+        let time = || within(if self.end.is_some() { SHORT } else { LONG }, self.end);
+        let late = Cell::new(false);
         let once = |how: &[&str]| -> std::io::Result<Option<String>> {
-            let mut out = vec![];
-            let ok = run(far_git(&d.join("r.git"), &fetch).args(how).args(["--", &url, "HEAD:refs/heads/simaur"]), stop, Some(within(LONG, self.end)), true, &mut |b| if out.len() < LARGE { out.extend_from_slice(b) })?;
+            let (mut out, begun, time) = (vec![], Instant::now(), time());
+            let ok = run(far_git(&d.join("r.git"), &fetch).args(how).args(["--", &url, "HEAD:refs/heads/simaur"]), stop, Some(time), true, &mut |b| if out.len() < LARGE { out.extend_from_slice(b) })?;
+            late.set(begun.elapsed() >= time);
             Ok((!ok).then(|| String::from_utf8_lossy(&out).into_owned()))
         };
         // VAUR can't do that, and the state that was looked at may not be the last one.
@@ -253,7 +261,7 @@ impl<'a> Ask<'a> {
         // Nor can others that only have files.
         if bad.as_ref().is_some_and(|b| b.contains("shallow")) { bad = once(&[])?; }
         if let Some(out) = bad {
-            return Err(if out.contains("No space left on device") || out.contains("Disk quota exceeded") { Fail::Space } else if out.contains("find remote ref") || out.contains("/' not found") { Fail::Missing(vec![f.name.clone()]) } else { self.missed(if out.contains("Could not resolve") || out.contains("Failed to connect") || out.contains("Couldn't connect") { Miss::Down } else { Miss::Server }, &url) });
+            return Err(if out.contains("No space left on device") || out.contains("Disk quota exceeded") { Fail::Space } else if out.contains("find remote ref") || out.contains("/' not found") { Fail::Missing(vec![f.name.clone()]) } else { self.missed(if out.contains("returned error: 429") { Miss::Busy } else if late.get() || out.contains("Could not resolve") || out.contains("Failed to connect") || out.contains("Couldn't connect") { Miss::Down } else { Miss::Server }, &url) });
         }
         let at = f.commit.as_deref().unwrap_or("refs/heads/simaur");
         let bad = || Fail::Recipe(f.base.clone());
@@ -291,7 +299,7 @@ pub fn git(d: &Path, args: &[&str]) -> Command { git_by(command(GIT), d, args) }
 /// The same where it asks a server. It has others do that for it, who'd go on waiting for one that says nothing after it was ended.
 pub fn far_git(d: &Path, args: &[&str]) -> Command { git_by(watched(GIT), d, args) }
 fn git_by(mut c: Command, d: &Path, args: &[&str]) -> Command {
-    c.envs([("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_TERMINAL_PROMPT", "0")]).arg("-C").arg(d).args(["-c", "core.hooksPath=/dev/null", "--no-replace-objects", "--literal-pathspecs"]).args(args);
+    c.envs([("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_NO_LAZY_FETCH", "1")]).arg("-C").arg(d).args(["-c", "core.hooksPath=/dev/null", "--no-replace-objects", "--literal-pathspecs"]).args(args);
     c
 }
 /// All files of one state. None if there's something among them that no recipe has.
@@ -322,6 +330,22 @@ fn files(d: &Path, at: &str, stop: &AtomicBool) -> Option<Vec<File>> {
     v.sort_by(|a, b| a.path.cmp(&b.path));
     Some(v)
 }
+/// What each of these files in there says, if it's a .SRCINFO, as far as all of them aren't too much.
+pub fn infos(d: &Path, names: &[String], stop: &AtomicBool) -> Option<Vec<Option<Info>>> {
+    let list = d.join("wanted");
+    fs::write(&list, names.iter().map(|n| format!("{n}\n")).collect::<String>()).ok()?;
+    let b = begins(git(d, &["cat-file", "--batch"]).stdin(Open::open(&list).ok()?), stop, HERE, INFOS);
+    let (mut rest, mut out) = (&b[..], vec![]);
+    while let Some(i) = rest.iter().position(|b| *b == b'\n') {
+        let head = String::from_utf8_lossy(&rest[..i]).into_owned();
+        rest = &rest[i + 1..];
+        let Some(n) = head.rsplit_once(" blob ").and_then(|h| h.1.parse::<usize>().ok()) else { out.push(None); continue };
+        let Some(s) = rest.get(..n) else { break };
+        out.push(Info::read(&String::from_utf8_lossy(s)));
+        rest = rest.get(n + 1..).unwrap_or(&[]);
+    }
+    Some(out)
+}
 /// Whether an installed one is older than that.
 pub fn is_behind(have: &str, new: &str) -> bool { compare(have, new).is_lt() }
 
@@ -330,9 +354,10 @@ pub mod tests {
     use super::*;
     /// One with these in its .SRCINFO, after what each has to have.
     pub fn recipe(name: &str, more: &str) -> Recipe { made(&format!("pkgbase = {name}\n\tpkgver = 1\n\tpkgrel = 1\n\tarch = any\n{more}\n\npkgname = {name}\n"), "package() { :; }\n") }
+    pub fn found(name: &str, version: &str) -> Found { Found { name: name.into(), base: name.into(), version: version.into(), provides: vec![], votes: 0, verdict: Verdict::Unknown, commit: None, changed: 0, about: None } }
     /// The AUR is said to have it in this version.
     pub fn knows(ask: &Ask, name: &str, version: &str) {
-        let f = Found { name: name.into(), base: name.into(), version: version.into(), provides: vec![], votes: 0, verdict: Verdict::Unknown, commit: None, about: None };
+        let f = found(name, version);
         ask.known().names.insert(name.into(), Both { aur: Some(f), vaur: None, verdict: Verdict::Unknown, failed: false, half: false });
     }
     pub fn made(info: &str, pkgbuild: &str) -> Recipe { let f = |p: &str, b: &str| File { path: p.into(), bytes: b.into(), runs: false }; Recipe::new(vec![f(".SRCINFO", info), f("PKGBUILD", pkgbuild)], format!("{AUR}/x.git"), "a1".repeat(20), Verdict::Safe { danger: None }).unwrap() }
@@ -356,11 +381,11 @@ pub mod tests {
     #[test]
     fn one_that_is_there_already() {
         let r = Arc::new(recipe("a", ""));
-        let now = |verdict, commit: &str| judged_now(&r, &Found { name: "a".into(), base: "a".into(), version: "2-1".into(), provides: vec![], votes: 0, verdict, commit: Some(commit.into()), about: None });
+        let now = |verdict, commit: &str| judged_now(&r, &Found { name: "a".into(), base: "a".into(), version: "2-1".into(), provides: vec![], votes: 0, verdict, commit: Some(commit.into()), changed: 0, about: None });
         let bad = Verdict::Unsafe { danger: 3, why: "x".into() };
         assert_eq!((now(bad.clone(), "").verdict.clone(), now(Verdict::New, "").verdict.clone(), &now(bad, "").files), (Verdict::Unsafe { danger: 3, why: "x".into() }, Verdict::Safe { danger: None }, &r.files));
         let r = Arc::new(Recipe { verdict: Verdict::Unknown, ..recipe("a", "") });
-        let now = |commit: &str| judged_now(&r, &Found { name: "a".into(), base: "a".into(), version: "2-1".into(), provides: vec![], votes: 0, verdict: Verdict::Safe { danger: None }, commit: Some(commit.into()), about: None }).verdict.clone();
+        let now = |commit: &str| judged_now(&r, &Found { name: "a".into(), base: "a".into(), version: "2-1".into(), provides: vec![], votes: 0, verdict: Verdict::Safe { danger: None }, commit: Some(commit.into()), changed: 0, about: None }).verdict.clone();
         assert_eq!((now(&r.commit), now(&"b2".repeat(20))), (Verdict::Safe { danger: None }, Verdict::Unknown));
     }
     #[test]

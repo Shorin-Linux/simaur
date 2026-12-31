@@ -1,6 +1,5 @@
 //! What a recipe was before, for whoever looks through it. It's only fetched for those who want it.
 
-use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -9,11 +8,10 @@ use crate::info::Info;
 use crate::json::Json;
 use crate::pacman::{self, clean, noted};
 use crate::process::begins;
-use crate::recipe::{git, is_commit};
+use crate::recipe::{git, infos, is_commit};
 
-/// As much is read of the list of all changes, and of what the recipe said at as many of them.
+/// As much is read of the list of all changes, and as many of them are looked into for the version.
 const PAST: usize = 2 << 20;
-const INFOS: usize = 8 << 20;
 const CHANGES: usize = 1000;
 /// As many of the last ones come with all they've changed, and as much of that.
 const LAST: &str = "3";
@@ -56,24 +54,13 @@ fn since(d: &Path, at: &str, all: &[Change], version: &str, built: i64, stop: &A
 }
 /// Which version each of these states says it has.
 fn versions(d: &Path, all: &[Change], stop: &AtomicBool) -> Option<Vec<Option<String>>> {
-    let list = d.join("states");
-    fs::write(&list, all.iter().take(CHANGES).map(|c| format!("{}:.SRCINFO\n", c.id)).collect::<String>()).ok()?;
-    let b = begins(git(d, &["cat-file", "--batch"]).stdin(fs::File::open(&list).ok()?), stop, HERE, INFOS);
-    let (mut rest, mut out) = (&b[..], vec![]);
-    while let Some(i) = rest.iter().position(|b| *b == b'\n') {
-        let head = String::from_utf8_lossy(&rest[..i]).into_owned();
-        rest = &rest[i + 1..];
-        let Some(n) = head.rsplit_once(" blob ").and_then(|h| h.1.parse::<usize>().ok()) else { out.push(None); continue };
-        let Some(s) = rest.get(..n) else { break };
-        out.push(Info::read(&String::from_utf8_lossy(s)).map(|i| i.version));
-        rest = rest.get(n + 1..).unwrap_or(&[]);
-    }
-    Some(out)
+    Some(infos(d, &all.iter().take(CHANGES).map(|c| format!("{}:.SRCINFO", c.id)).collect::<Vec<_>>(), stop)?.into_iter().map(|i| i.map(|i| i.version)).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::process::Command;
     /// The version it says it has counts, and if none does then when it was built.
     #[test]

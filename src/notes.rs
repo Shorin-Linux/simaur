@@ -23,13 +23,7 @@ impl Note {
         // What was built just now may not be installed yet.
         v.retain(|n| n.name != self.name && (n.time > self.time - DAY || crate::pacman::installed(&n.name).is_some()));
         v.push(self.clone());
-        if let Some(d) = o.notes.parent() { fs::create_dir_all(d)?; }
-        let new = o.notes.with_extension(std::process::id().to_string());
-        let mut f = fs::File::create(&new)?;
-        for n in &v { writeln!(f, "{} {} {} {} {} {}", n.name, n.said, n.made, n.time, n.date, n.from.join(","))?; }
-        // Root's may be read by whoever builds.
-        f.set_permissions(fs::Permissions::from_mode(0o644))?;
-        fs::rename(new, &o.notes)
+        replace(&o.notes, &v.iter().map(|n| format!("{} {} {} {} {} {}\n", n.name, n.said, n.made, n.time, n.date, n.from.join(","))).collect::<String>())
     }
     /// What's known about this one, if that's still of use: the installed one is at least as new.
     pub(crate) fn of(l: &Local, o: &Options) -> Option<Note> { read(&o.notes).into_iter().find(|n| n.name == l.name && !is_behind(&l.version, &n.made)) }
@@ -37,6 +31,15 @@ impl Note {
     pub(crate) fn is_behind(&self, l: &Local, built: i64) -> bool { is_behind(&self.made, &l.version) && self.date >= built }
     /// Whether what was built last is known by its commits, and is this one or was less than it.
     pub(crate) fn tells(&self, l: &Local, built: i64) -> bool { !self.from.is_empty() && (self.is_behind(l, built) || self.made == l.version && self.date == built) }
+}
+/// Puts a file there with that in it, or leaves what's there.
+pub(crate) fn replace(p: &Path, text: &str) -> io::Result<()> {
+    if let Some(d) = p.parent() { fs::create_dir_all(d)?; }
+    let new = p.with_extension(std::process::id().to_string());
+    let mut f = fs::File::create(&new)?;
+    let r = f.write_all(text.as_bytes()).and_then(|()| f.set_permissions(fs::Permissions::from_mode(0o644))).and_then(|()| fs::rename(&new, p));
+    if r.is_err() { fs::remove_file(new).ok(); }
+    r
 }
 pub fn now() -> i64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
 fn read(p: &Path) -> Vec<Note> {

@@ -1,5 +1,7 @@
 //! What of the AUR's there's a newer version of. Of what's made from the last state of a project it's asked which one that is, without fetching any of it.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -10,9 +12,10 @@ use crate::pacman::{self, Local, noted};
 use crate::plan::{Plan, make};
 use crate::process::{Room, run, said};
 use crate::notes::{Note, is_newer};
-use crate::recipe::{Ask, Found, Known, far_git, git, is_commit};
+use crate::origins::{self, Origin};
+use crate::recipe::{Ask, Found, far_git, git, is_commit};
 use crate::vaur::Verdict;
-use crate::web::{self, Miss, escape, within};
+use crate::web::within;
 use crate::{Fail, Options, each};
 
 /// How a package is called that's made from a project's last state, and how short a commit may be in a version.
@@ -20,8 +23,9 @@ pub const GIT: &str = "-git";
 const COMMIT: usize = 7;
 /// Of so many projects it's looked whether they have changed, if the version doesn't say from which commits something is.
 pub const PROJECTS: usize = 3;
-/// As many packages are looked at at once.
+/// As many projects are asked at once, and as few recipes are fetched from the AUR.
 const ONCE: usize = 16;
+const FEW: usize = 4;
 /// How long a project may take to answer, a package with several of them, and all of it together. What isn't known by then isn't waited for.
 const SHORT: Duration = Duration::from_secs(10);
 const PART: Duration = Duration::from_secs(15);
@@ -43,7 +47,9 @@ pub fn states(names: &[String], o: &Options, stop: &AtomicBool) -> Result<Vec<St
     let room = Room::new(&o.cache)?;
     let (all, o) = (pacman::locals(), Options { vaur: false, ..o.clone() });
     let ask = Ask::new(&o, &room, stop)?.until(Instant::now() + WHOLE);
-    let found = ask.look(&names.iter().filter(|n| n.ends_with(GIT)).map(|n| (n.clone(), n.clone())).collect::<Vec<_>>())?;
+    let own: Vec<(String, String)> = names.iter().filter(|n| n.ends_with(GIT)).map(|n| (n.clone(), n.clone())).collect();
+    let (miss, found) = ahead(&all, &ask, || { let (found, miss) = ask.seek(&own); (miss, found) });
+    if let Some(f) = miss { return Err(f); }
     let v: Vec<(&Local, Found)> = names.iter().filter_map(|n| Some((all.iter().find(|l| l.name == *n)?, found.get(n)?.clone()))).collect();
     let s = moved(&v, &ask);
     if stop.load(Relaxed) { return Err(Fail::Stopped); }
@@ -55,27 +61,22 @@ pub fn updates(o: &Options, stop: &AtomicBool) -> Result<Updates, Fail> {
     let room = Room::new(&o.cache)?;
     let (all, held) = (pacman::locals(), pacman::setting("IgnorePkg"));
     let ask = Ask::new(o, &room, stop)?.until(Instant::now() + WHOLE);
-    // Those that were built here are hardly from a repository, and what takes longest is asking their projects.
-    let built: Vec<(&Local, String)> = all.iter().filter(|l| l.name.ends_with(GIT) && noted(&l.name, &l.version, "VALIDATION").as_deref() == Some("none")).map(|l| (l, noted(&l.name, &l.version, "BASE").unwrap_or_else(|| l.name.clone()))).collect();
-    let (own, (found, miss)) = std::thread::scope(|s| {
-        s.spawn(|| by_pages(&built, &ask));
+    let ((own, miss), found) = ahead(&all, &ask, || {
         let foreign = pacman::foreign();
         // Debugging symbols come with what they're for.
         let own: Vec<&Local> = all.iter().filter(|l| foreign.contains(&l.name) && !(l.name.ends_with("-debug") && all.iter().any(|a| l.name.strip_suffix("-debug") == Some(&a.name)))).collect();
         // VAUR may know some of them while the AUR can't be reached.
-        let found = ask.seek(&own.iter().map(|l| (l.name.clone(), l.name.clone())).collect::<Vec<_>>());
-        (own, found)
+        let (found, miss) = ask.seek(&own.iter().map(|l| (l.name.clone(), l.name.clone())).collect::<Vec<_>>());
+        ((own, miss), found)
     });
     if found.is_empty() && let Some(f) = miss { return Err(f); }
-    // By now it may be made from another recipe than the one that was looked at.
-    for (l, base) in &built { if found.get(&l.name).is_some_and(|f| f.base != *base) { ask.known().moved.remove(&l.name); } }
     let mut u = Updates { vaur: o.vaur, ..Default::default() };
     let mut same = vec![];
     let put = |u: &mut Updates, l: &Local, f: &Found, moving| u.list.push(Update { name: l.name.clone(), old: l.version.clone(), new: f.version.clone(), moving, verdict: f.verdict.clone(), ignored: pacman::is_ignored(&held, &l.name) });
     for l in own { match found.get(&l.name) { Some(f) if is_newer(&f.version, l, o) => put(&mut u, l, f, l.name.ends_with(GIT)), Some(f) => same.push((l, f.clone())), None if miss.is_some() => u.unchecked.push(l.name.clone()), None => u.missing.push(l.name.clone()) } }
     for ((l, f), s) in same.iter().zip(moved(&same, &ask)) { match s { State::New(_) => put(&mut u, l, f, true), State::Unknown => u.unchecked.push(l.name.clone()), State::Same => {} } }
     if stop.load(Relaxed) { return Err(Fail::Stopped); }
-    if !u.unchecked.is_empty() { let page = ask.known().no_page; u.why = miss.or_else(|| page.map(|m| ask.missed(m, &o.aur))); }
+    if !u.unchecked.is_empty() { u.why = miss.or_else(|| ask.known().no_recipe.take()); }
     u.list.sort_by(|a, b| a.name.cmp(&b.name));
     u.missing.sort();
     u.unchecked.sort();
@@ -94,33 +95,60 @@ impl Updates {
 
 /// What has become of the project each is made from. The version of those that aren't made from one says all there is to know.
 pub fn moved(v: &[(&Local, Found)], ask: &Ask) -> Vec<State> {
-    let new = |k: &Known| -> Vec<&(&Local, Found)> { v.iter().filter(|v| v.0.name.ends_with(GIT) && !k.moved.contains_key(&v.0.name)).collect() };
-    let asked: Vec<(&Local, String)> = { let k = ask.known(); new(&k).into_iter().filter(|v| !k.pageless.contains(&v.1.base)).map(|v| (v.0, v.1.base.clone())).collect() };
-    by_pages(&asked, ask);
-    // Not every AUR has such pages, but all of them have the recipes.
-    let rest = new(&ask.known());
-    let infos = ask.fetch(&rest.iter().map(|v| v.1.clone()).collect::<Vec<_>>());
-    by_infos(&rest.iter().zip(infos).map(|(v, r)| (v.0, r.ok().map(|r| r.info.clone()))).collect::<Vec<_>>(), ask);
-    let k = ask.known();
+    let new: Those = { let k = ask.known(); v.iter().filter(|(l, _)| l.name.ends_with(GIT) && !k.moved.contains_key(&l.name)).map(|(l, f)| (*l, f)).collect() };
+    let end = ask.end.unwrap_or_else(|| Instant::now() + WHOLE);
+    let (near, rest) = split(new.clone(), &origins::known(ask.o));
+    std::thread::scope(|s| {
+        s.spawn(|| by_infos(&near, ask, end));
+        let copied = origins::copied(&rest.iter().map(|v| v.1).collect::<Vec<_>>(), ask, end);
+        let (there, far) = split(rest, &copied);
+        origins::keep(copied, ask.o);
+        s.spawn(move || by_infos(&there, ask, end));
+        by_recipes(far, ask, end);
+    });
+    let mut k = ask.known();
+    for (l, _) in new { k.moved.entry(l.name.clone()).or_insert(State::Unknown); }
     v.iter().map(|(l, _)| k.moved.get(&l.name).cloned().unwrap_or(State::Same)).collect()
 }
-/// Finds that out for those of which the AUR shows what's in their recipes, by the names of these. One that only has too much to do isn't asked for more.
-fn by_pages(v: &[(&Local, String)], ask: &Ask) {
-    let infos = web::get(&v.iter().map(|v| format!("{}/cgit/aur.git/plain/.SRCINFO?h={}", ask.o.aur, escape(&v.1))).collect::<Vec<_>>(), ask.room, ask.stop, Some(ask.end.unwrap_or_else(|| Instant::now() + WHOLE)));
-    let mut all = vec![];
-    for ((l, base), b) in v.iter().zip(infos) {
-        match b.map(|b| Info::read(&String::from_utf8_lossy(&b))) {
-            Ok(Some(i)) => all.push((*l, Some(i))),
-            Ok(None) | Err(Miss::Gone) => { ask.known().pageless.insert(base.clone()); }
-            Err(m) => { ask.known().no_page = Some(m); all.push((*l, None)); }
-        }
-    }
-    by_infos(&all, ask);
+type Those<'a> = Vec<(&'a Local, &'a Found)>;
+/// Those of which it's known, and the others.
+fn split<'a>(v: Those<'a>, known: &[Origin]) -> (Vec<(&'a Local, Info)>, Those<'a>) {
+    let (mut a, mut b) = (vec![], vec![]);
+    for (l, f) in v { match known.iter().find(|o| o.is_of(f)) { Some(o) => a.push((l, o.info())), None => b.push((l, f)) } }
+    (a, b)
 }
-fn by_infos(v: &[(&Local, Option<Info>)], ask: &Ask) {
-    let end = ask.end.unwrap_or_else(|| Instant::now() + WHOLE);
-    let new = each(v, ONCE, &|(l, i)| i.as_ref().and_then(|i| state(l, i, ask, end.min(Instant::now() + PART))).unwrap_or(State::Unknown));
-    ask.known().moved.extend(v.iter().map(|v| v.0.name.clone()).zip(new));
+/// While that's looked for, the projects of those that are known from last time are asked already. That only counts if their recipes are still the same.
+fn ahead<T>(v: &[Local], ask: &Ask, look: impl FnOnce() -> (T, HashMap<String, Found>)) -> (T, HashMap<String, Found>) {
+    let known = origins::known(ask.o);
+    let v: Vec<(&Local, &Origin)> = v.iter().filter(|l| !known.is_empty() && l.name.ends_with(GIT)).filter_map(|l| { let b = noted(&l.name, &l.version, "BASE")?; Some((l, known.iter().find(|o| o.base == b)?)) }).collect();
+    let r = std::thread::scope(|s| { s.spawn(|| by_infos(&v.iter().map(|(l, o)| (*l, o.info())).collect::<Vec<_>>(), ask, ask.end.unwrap_or_else(|| Instant::now() + WHOLE))); look() });
+    let mut k = ask.known();
+    for (l, o) in v { if r.1.get(&l.name).is_none_or(|f| !o.is_of(f)) { k.moved.remove(&l.name); } }
+    r
+}
+fn by_infos(v: &[(&Local, Info)], ask: &Ask, end: Instant) {
+    each(v, ONCE, &|(l, i)| { let s = state(l, i, ask, end.min(Instant::now() + PART)).unwrap_or(State::Unknown); ask.known().moved.insert(l.name.clone(), s); });
+}
+/// The same with the recipes themselves. Each project is asked as soon as its recipe is there, and one that takes long doesn't hold up the others. If the AUR has trouble with some, it's left alone with the rest.
+fn by_recipes(v: Those, ask: &Ask, end: Instant) {
+    let mut lots: Vec<(&Found, Vec<&Local>)> = vec![];
+    for (l, f) in v { match lots.iter_mut().find(|x| x.0.base == f.base) { Some(x) => x.1.push(l), None => lots.push((f, vec![l])) } }
+    let bad: Mutex<Vec<Fail>> = Mutex::default();
+    let bad = || bad.lock().unwrap_or_else(|e| e.into_inner());
+    std::thread::scope(|s| {
+        let got: Vec<Origin> = each(&lots, FEW, &|(f, l)| {
+            let enough = { let b = bad(); b.len() >= FEW || b.iter().any(|f| matches!(f, Fail::Busy(_))) };
+            if enough || left(end).is_none() { return None; }
+            match ask.fetch(&[(*f).clone()]).remove(0) {
+                Ok(r) => { let v: Vec<_> = l.iter().map(|l| (*l, r.info.clone())).collect(); s.spawn(move || by_infos(&v, ask, end)); Some(Origin::new(f, &r.info)) }
+                Err(f) => { if matches!(f, Fail::Offline | Fail::Server(_) | Fail::Busy(_)) { bad().push(f); } None }
+            }
+        }).into_iter().flatten().collect();
+        // It has said that it's there. If only some are missing, it isn't the AUR's fault as a whole.
+        let b = bad();
+        if let Some(f) = b.iter().find(|f| matches!(f, Fail::Busy(_))).or_else(|| b.iter().find(|f| got.is_empty() && **f != Fail::Offline)) { ask.known().no_recipe = Some(f.clone()); }
+        origins::keep(got, ask.o);
+    });
 }
 fn state(l: &Local, i: &Info, ask: &Ask, end: Instant) -> Option<State> {
     let v = i.moving();
@@ -129,15 +157,19 @@ fn state(l: &Local, i: &Info, ask: &Ask, end: Instant) -> Option<State> {
     // It may have been built since, and wasn't newer.
     let last_time = Note::of(l, ask.o);
     let known: Vec<&str> = std::iter::once(&l.version).chain(last_time.as_ref().map(|n| &n.made)).flat_map(|v| commits(v)).collect();
+    let heads = |v: &[(String, String)]| each(v, PROJECTS, &|(u, at)| head(u, at, ask, end)).into_iter();
     // It has several of them, or none is in the version it had last: then it's by when the last change was made.
     if commits(last_time.as_ref().map_or(&l.version, |n| &n.made)).next().is_none() {
         let (built, v) = (noted(&l.name, &l.version, "BUILDDATE")?.parse::<i64>().ok()?, &v[..v.len().min(PROJECTS)]);
         // If that's what was built last, it's known what it's from.
-        if let Some(n) = last_time.as_ref().filter(|n| n.tells(l, built) && n.from.len() == v.len()) { return by_from(v.iter().map(|(u, at)| head(u, at, ask, end)), &n.from); }
-        return by_time(v.iter().map(|(u, at)| last(u, at, ask, end)), built.max(last_time.filter(|n| n.is_behind(l, built)).map_or(0, |n| n.time)));
+        if let Some(n) = last_time.as_ref().filter(|n| n.tells(l, built) && n.from.len() == v.len()) { return by_from(heads(v), &n.from); }
+        return by_time(each(v, PROJECTS, &|(u, at)| last(u, at, ask, end)).into_iter(), built.max(last_time.filter(|n| n.is_behind(l, built)).map_or(0, |n| n.time)));
     }
     // One of them is the one that's in the version, mostly the first. There may be more than a hundred.
-    by_commit(v.iter().take(12).map(|(u, at)| head(u, at, ask, end)), &known)
+    let (first, more) = v[..v.len().min(12)].split_at(1);
+    let first: Vec<_> = heads(first).collect();
+    if let Some(State::Same) = by_commit(first.iter().cloned(), &known) { return Some(State::Same); }
+    by_commit(first.into_iter().chain(heads(more)), &known)
 }
 /// It's the same as long as each is still at the commit it was at. One that couldn't be asked might not be.
 fn by_from(v: impl Iterator<Item = Option<String>>, from: &[String]) -> Option<State> {
@@ -164,7 +196,7 @@ fn commits(version: &str) -> impl Iterator<Item = &str> {
     version.split(|c: char| !c.is_ascii_alphanumeric()).map(|w| w.strip_prefix('g').unwrap_or(w)).filter(|w| w.len() >= COMMIT && w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && w.bytes().any(|b| b.is_ascii_alphabetic()))
 }
 /// How git asks somebody a recipe names. If it can be, it's kept from everything but the internet.
-const FAR: [&str; 12] = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "credential.helper=", "-c", "http.userAgent=simaur", "-c", "http.lowSpeedLimit=100", "-c", "http.lowSpeedTime=20"];
+pub const FAR: [&str; 12] = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "credential.helper=", "-c", "http.userAgent=simaur", "-c", "http.lowSpeedLimit=100", "-c", "http.lowSpeedTime=20"];
 fn far(room: &Room, args: &[&str], shut: bool) -> Option<(std::process::Command, Option<Door>)> {
     let args = [&FAR[..], args].concat();
     if !shut { return Some((far_git(room.path(), &args), None)); }

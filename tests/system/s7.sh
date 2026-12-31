@@ -15,9 +15,6 @@ aur <<'P'
 for n in range(9): add(f'f-hang{n}-git', p(f'f-hang{n}-git', more=f"source=('git+https://code.example.org/hang/{n}a.git' 'git+https://code.example.org/hang/{n}b.git')\nsha256sums=(SKIP SKIP)"))
 add('f-far', p('f-far', ver='2'), status='safe')
 P
-fake() { local d=/var/lib/pacman/local/$1-$2; mkdir -p $d; printf "%%%s%%\n%s\n\n" NAME $1 VERSION $2 BASE ${3:-$1} DESC x ARCH any BUILDDATE 1700000000 INSTALLDATE 1700000000 PACKAGER x SIZE 1 VALIDATION none > $d/desc; printf '%%FILES%%\n' > $d/files; }
-took() { local s=$(date +%s); ${AS:-} simaur updates --json > /tmp/u.json 2> /tmp/u.err; c=$?; s=$(($(date +%s) - s)); [ $s -ge $1 ] && [ $s -le $2 ] && echo "$c in time" || echo "$c after $s s"; }
-of() { python3 -Ic 'import json, sys; j = json.load(open("/tmp/u.json")); print(eval(sys.argv[1]))' "$1"; }
 hang=$(echo f-hang{0..8}-git); for x in $hang; do fake $x 1.r1.gabcdef0-1; done; fake f-proj-git 1.r1.gabcdef0-1 f-hang0-git; fake f-far 1-1; fake f-nowhere 1-1
 is "projects: each has its time, and all of them together" "$(took 9 22)" "0 in time"
 is "what's known counts, and the rest is named" "$(of '[u["name"] for u in j["updates"]], " ".join(j["unchecked"]), j["missing"], j["aur_error"]')" "(['f-far', 'f-proj-git'], '$hang', ['f-nowhere'], None)"

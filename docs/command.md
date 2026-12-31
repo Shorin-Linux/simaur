@@ -184,7 +184,9 @@ simaur update
 
 `simaur updates` 只列出可更新的软件包，`simaur update` 更新它们。两者都会检查 `-git` 软件包的上游是否有新的提交。`pacman.conf` 中 `IgnorePkg` 列出的软件包不会更新。
 
-如果 AUR 或者上游没有返回某些 `-git` 软件包的信息，simaur 会列出未能检查的软件包，照常处理其他软件包，退出代码不受影响。simaur 最多等待一个上游约 10 秒，整个检查最多约 30 秒。如果无法连接 AUR，simaur 仍然检查 VAUR 中的软件包，并把其他软件包列为未能检查。如果 AUR 和 VAUR 都没有返回任何软件包的信息，命令就停止，退出代码为 7。
+检查 `-git` 软件包时，simaur 需要知道它们使用哪些上游仓库。simaur 从 [Arch 在 GitHub 上的 AUR 镜像](https://github.com/archlinux/aur)读取这些信息，一次请求就能得到所有软件包的信息。最近一小时内更新过的软件包和镜像中没有的软件包从 AUR 读取。simaur 会保存读取的结果，构建文件没有变化的软件包在 30 天内不需要重新读取。镜像只用于检查更新，构建文件始终从 VAUR 或者 AUR 下载。使用 `--aur` 指定服务器时，simaur 不使用镜像。
+
+如果 AUR 或者上游没有返回某些 `-git` 软件包的信息，simaur 会列出未能检查的软件包，照常处理其他软件包，退出代码不受影响。simaur 最多等待一个上游约 10 秒，整个检查最多约 30 秒。如果无法连接 AUR，simaur 仍然检查 VAUR 中的软件包，并把其他软件包列为未能检查。如果 AUR 和 VAUR 都没有返回任何软件包的信息，命令就停止，退出代码为 7。如果 AUR 因为请求过多而拒绝回答，simaur 会说明原因，并停止读取其他构建文件，已经读取的结果在下一次检查时仍然有效。
 
 如果某个软件包无法更新，例如找不到新版本需要的依赖，simaur 会跳过它，更新其他软件包，最后列出跳过的软件包和原因。如果可更新的软件包很多，simaur 会分批更新，每一批都有自己的安装计划。
 
@@ -316,5 +318,6 @@ simaur install --yes --user me downgrade
 
 - `~/.cache/simaur`：缓存目录，使用环境变量 `XDG_CACHE_HOME` 可以更改位置。以 root 身份运行时，缓存目录是 `/var/cache/simaur`。simaur 没有运行时，你可以随时删除它。如果 simaur 被强制终止，它会在下一次运行时清理留下的工作目录。
 - `~/.cache/simaur/made`：记录构建出的版本低于构建文件或者已安装版本的软件包，这样 simaur 不会重复构建它们。以 root 身份运行时，它是 `/var/cache/simaur/made`。
+- `~/.cache/simaur/recipes`：记录 `-git` 软件包使用的上游仓库。以 root 身份运行时，它是 `/var/cache/simaur/recipes`。
 - `~/.cache/simaur/sources`、`~/.cache/simaur/sources-open`：使用 `--keep-sources` 时保留的源文件，分别用于在沙盒中和沙盒外构建的软件包。
 - `/var/cache/simaur/tools`：记录只为构建而安装的软件包。如果安装中途断电，simaur 下一次安装软件包时会移除它们。

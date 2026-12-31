@@ -21,7 +21,7 @@ pub(crate) use tr;
 /// How the command ends, in numbers that stay the same.
 pub fn code(f: &Fail) -> u8 {
     match f {
-        Fail::Missing(_) => 4, Fail::Unsafe(_) => 5, Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks { .. } | Fail::Files => 6, Fail::Offline | Fail::Server(_) => 7, Fail::Build { .. } => 8,
+        Fail::Missing(_) => 4, Fail::Unsafe(_) => 5, Fail::Needs { .. } | Fail::Cycle(_) | Fail::Arch(_) | Fail::Conflict(..) | Fail::Breaks { .. } | Fail::Files => 6, Fail::Offline | Fail::Server(_) | Fail::Busy(_) => 7, Fail::Build { .. } => 8,
         Fail::Root => 9, Fail::Locked => 10, Fail::Space => 11, Fail::Changed => 12, Fail::Outdated(_) => 13, Fail::Sandbox => 14, Fail::Recipe(_) => 15, Fail::Removes { .. } => 16, Fail::Stopped => 130, Fail::Many | Fail::Lost | Fail::Other(_) => 1,
     }
 }
@@ -44,6 +44,7 @@ pub fn failed(f: &Fail) -> String {
         Fail::Recipe(b) => tr!("{b} 的构建文件无效。", "the build files of {b} are invalid."),
         Fail::Offline => tr!("网络连接失败。", "couldn't connect to the network."),
         Fail::Server(s) => tr!("{s} 未返回有效内容，请稍后重试。", "{s} didn't return anything valid. Try again later."),
+        Fail::Busy(s) => tr!("{s} 拒绝了请求，因为请求过多。请稍后重试。", "{s} refused, as there have been too many requests. Try again later."),
         Fail::Build { base, why } => match why {
             Why::Sources => tr!("无法下载 {base} 的源文件。", "couldn't download the sources of {base}."), Why::Sums => tr!("{base} 的源文件与校验值不符。", "the sources of {base} don't match their checksums."),
             Why::Signature => tr!("无法验证 {base} 的源文件签名。", "couldn't verify the signatures of {base}'s sources."), Why::Older { name, made, has } => tr!("构建出的 {name} 版本为 {made}，低于已安装的版本 {has}，因此未安装。", "{name} was built as {made}, which is older than the installed {has}, so it wasn't installed."), Why::Lacks(n) => tr!("构建 {base} 后未生成软件包 {n}。", "building {base} didn't produce the package {n}."),

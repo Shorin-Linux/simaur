@@ -145,6 +145,11 @@ impl Run {
         if let Some(p) = &a.conf { o.settings(p, &STOP).map_err(|f| if f == Fail::Stopped { f.into() } else { usage(&tr!("无法读取 {}，或者它的内容无效。", "{} can't be read, or it isn't valid.", p.display())) })?; }
         Ok(Run { did: Did { builds, ..Did::default() }, shelf: None, a, o, user, me, log })
     }
+    fn newer(&self) -> Result<Updates, Fail> {
+        let u = simaur::updates(&self.o, &STOP)?;
+        if self.user.is_some() { self.rooted(|| simaur::remember(&self.o)).ok(); }
+        Ok(u)
+    }
     fn go(&mut self) -> Result<(), Over> {
         match self.a.what {
             What::Plan | What::Fetch => {
@@ -156,13 +161,13 @@ impl Run {
                 match p.left.first() { Some((_, why)) if p.names.is_empty() => Err(Over(code(why), None)), _ => Ok(()) }
             }
             What::Updates => {
-                let u = simaur::updates(&self.o, &STOP)?;
+                let u = self.newer()?;
                 if self.a.json { tell(&u.json()); } else { self.show(&u); }
                 Ok(())
             }
             What::Update => {
                 self.shut_in()?;
-                let u = simaur::updates(&self.o, &STOP)?;
+                let u = self.newer()?;
                 self.show(&u);
                 self.did.unchecked.clone_from(&u.unchecked);
                 let mut rest: Vec<(&str, &str)> = u.list.iter().filter(|u| !u.ignored).map(|u| (u.name.as_str(), u.old.as_str())).collect();

@@ -51,7 +51,8 @@ HAS="z-pair-a-git z-pair-b-git" t "both" 0 $I z-pair-a-git z-pair-b-git; past pa
 echo "--- the AUR answers, but not about each"
 seen() { "$@" 2> /dev/null | python3 -Ic 'import json, sys; j = json.load(sys.stdin); print(*(n["name"] for n in j.get("updates", [])), "|", *j["unchecked"])'; }
 own="z-bare-git z-late-git z-pair-a-git z-pair-b-git z-same-git"; more "commit(R + '/codework/bare', {'a': '6'}, R + '/code/bare.git')"
-for c in 429 500 502 0; do echo $c > /tmp/page-bad; SAYS="5 installed packages couldn't be checked for newer versions: $own" NEVER="up to date" t "$c for a page" 0 simaur updates; is "the same for programs" "$(seen simaur updates --json)" "| $own"; done
+forget() { rm -f /var/cache/simaur/recipes /home/u/.cache/simaur/recipes; }; forget
+for c in 429 500 502 0; do echo "$c .*" > /tmp/git-bad; SAYS="5 installed packages couldn't be checked for newer versions: $own" NEVER="up to date" t "$c for the recipes" 0 simaur updates; is "the same for programs" "$(seen simaur updates --json)" "| $own"; done
 SAYS="未能检查 5 个已安装的软件包是否有新版本：$own" NEVER="最新版本。" t "in Chinese" 0 env LC_ALL=zh_CN.UTF-8 simaur updates
 SAYS="couldn't be checked" NEVER="building|up to date" t "neither does an update say more" 0 simaur update --yes; is "nor to programs" "$(seen simaur update --yes --json)" "| $own"
 SAYS="1 installed package couldn't be checked for newer versions: z-bare-git" NEVER="building|up to date" t "nor is one named that's there" 0 $I z-bare-git; is "or to programs" "$(seen $I --json z-bare-git)" "| z-bare-git"
@@ -59,8 +60,8 @@ HAS=tree SAYS="z-bare-git" t "others are installed all the same" 0 $I z-bare-git
 aur <<'P'
 n = 'z-pair-a-git'; add(n, p(n, f'install -Dm644 "$srcdir/pair/a" "$pkgdir/usr/share/{n}/a"', ver='6', more='source=(git+https://code.example.org/pair.git)\nsha256sums=(SKIP)'))
 P
-is "one that's known stays" "$(seen simaur updates --json)" "z-pair-a-git | ${own/z-pair-a-git /}"; SAYS="installed: z-pair-a-git" t "and is installed" 0 simaur update --yes; is "it's that one" "$(pacman -Q z-pair-a-git)" "z-pair-a-git 6-1"
-rm /tmp/page-bad; is "once there are answers it's all known" "$(seen simaur updates --json)" "z-bare-git |"; mv /srv/aur/code/bare.git /srv/aur/code/gone.git; is "the project itself can't be asked" "$(seen simaur updates --json)" "| z-bare-git"; mv /srv/aur/code/gone.git /srv/aur/code/bare.git
+echo "502 z-(bare|late|pair-b|same)-git" > /tmp/git-bad; is "one that's known stays" "$(seen simaur updates --json)" "z-pair-a-git | ${own/z-pair-a-git /}"; SAYS="installed: z-pair-a-git" t "and is installed" 0 simaur update --yes; is "it's that one" "$(pacman -Q z-pair-a-git)" "z-pair-a-git 6-1"
+rm /tmp/git-bad; is "once there are answers it's all known" "$(seen simaur updates --json)" "z-bare-git |"; mv /srv/aur/code/bare.git /srv/aur/code/gone.git; is "the project itself can't be asked" "$(seen simaur updates --json)" "| z-bare-git"; mv /srv/aur/code/gone.git /srv/aur/code/bare.git
 SAYS="installed: z-bare-git" t "and then it's installed" 0 simaur update --yes; is "it's that one" "$(cat /usr/share/z-bare-git/a)" 6; SAYS="all AUR packages are up to date" NEVER="couldn't be checked" t "that's all" 0 simaur update --yes
 echo "--- a recipe that promises more than it makes"
 aur <<'P'

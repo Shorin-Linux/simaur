@@ -57,6 +57,10 @@ impl Info {
     /// What has to be there to build and run these.
     pub fn needs(&self, names: &[&str]) -> Vec<String> { names.iter().flat_map(|n| self.of(n, "depends")).chain(self.tools()).collect() }
     pub fn sources(&self) -> Vec<String> { self.whole("source") }
+    /// The sources that are the last state of something, whoever may be asked for it.
+    pub(crate) fn projects(&self) -> Vec<String> { self.sources().into_iter().filter(|s| moves(s)).collect() }
+    /// What's known of a recipe if it's only that.
+    pub(crate) fn of_projects(base: &str, version: &str, v: Vec<String>) -> Info { Info { base: base.into(), version: version.into(), all: HashMap::from([("source".to_owned(), v)]), each: vec![(base.into(), HashMap::new())] } }
     /// All projects whose last state counts, and which of their branches. The one that's called like the package comes first, as its commit is the most likely one to be in the version.
     pub fn moving(&self) -> Vec<(String, String)> { self.states().into_iter().map(|s| s.1).collect() }
     /// The same, each with the folder makepkg has it in.

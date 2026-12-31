@@ -11,6 +11,7 @@ mod info;
 mod jail;
 mod json;
 mod notes;
+mod origins;
 mod pacman;
 mod plan;
 mod process;
@@ -34,6 +35,7 @@ pub use history::{Change, History, Since};
 pub use info::Info;
 pub use json::Json;
 pub use notes::Note;
+pub use origins::remember;
 pub use pacman::{Local, clean, locals};
 pub use plan::{Choice, For, Gone, MANY, Offer, Package, Part, Plan};
 pub use process::{Plain, Room, sweep};
@@ -86,6 +88,7 @@ pub enum Fail {
     /** A recipe that can't be read. */ Recipe(String),
     /** Nobody can be reached. */ Offline,
     /** This server answers, but with nothing of use. */ Server(String),
+    /** This one has been asked too much, and wants to be left alone for a while. */ Busy(String),
     /** It couldn't be built. */ Build { base: String, why: Why },
     /** What it was built from needs that sandbox, which there isn't here. */ Sandbox,
     /** VAUR has found these to be unsafe, and the caller won't have them. This never comes from here. */ Unsafe(Vec<String>),
@@ -103,7 +106,7 @@ impl Fail {
         fn all(v: &[String]) -> Vec<&str> { v.iter().map(String::as_str).collect() }
         match self {
             Fail::Missing(v) => ("missing", all(v)), Fail::Needs { what, by } => ("needs", vec![what, by]), Fail::Cycle(v) => ("cycle", all(v)), Fail::Arch(n) => ("arch", vec![n]), Fail::Conflict(a, b) => ("conflict", vec![a, b]),
-            Fail::Breaks { broken, .. } => ("breaks", all(broken)), Fail::Removes { by, gone } => ("removes", std::iter::once(by.as_str()).chain(all(gone)).collect()), Fail::Outdated(v) => ("outdated", all(v)), Fail::Recipe(b) => ("recipe", vec![b]), Fail::Offline => ("offline", vec![]), Fail::Server(s) => ("server", vec![s]), Fail::Build { base, .. } => ("build", vec![base]),
+            Fail::Breaks { broken, .. } => ("breaks", all(broken)), Fail::Removes { by, gone } => ("removes", std::iter::once(by.as_str()).chain(all(gone)).collect()), Fail::Outdated(v) => ("outdated", all(v)), Fail::Recipe(b) => ("recipe", vec![b]), Fail::Offline => ("offline", vec![]), Fail::Server(s) => ("server", vec![s]), Fail::Busy(s) => ("busy", vec![s]), Fail::Build { base, .. } => ("build", vec![base]),
             Fail::Sandbox => ("sandbox", vec![]), Fail::Unsafe(v) => ("unsafe", all(v)), Fail::Many => ("many", vec![]), Fail::Changed => ("changed", vec![]), Fail::Files => ("files", vec![]), Fail::Root => ("root", vec![]), Fail::Lost => ("lost", vec![]), Fail::Locked => ("locked", vec![]), Fail::Space => ("space", vec![]), Fail::Stopped => ("stopped", vec![]), Fail::Other(s) => ("other", vec![s]),
         }
     }
