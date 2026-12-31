@@ -340,9 +340,9 @@ impl Run {
     /// Builds one of them, and says what there's to say about that.
     fn build(&mut self, p: &Plan, n: usize, built: &mut Vec<Built>) -> Result<(), Fail> {
         if let Some(u) = &mut self.user { u.is_known(); }
-        let (had, log) = (built.len(), self.log.as_ref().map(|l| &l.1));
+        let (had, log, mut paint) = (built.len(), self.log.as_ref().map(|l| &l.1), colour().then(words::Paint::default));
         let tells = &mut |s: Step| match s {
-            Step::Says(b) => { match log { Some(mut l) => l.write_all(b), None if is_aside() => io::stderr().write_all(b), None => io::stdout().write_all(b).and_then(|()| io::stdout().flush()) }.ok(); }
+            Step::Says(b) => { let b = &*match &mut paint { Some(p) if log.is_none() => p.pass(b).into(), _ => std::borrow::Cow::Borrowed(b) }; match log { Some(mut l) => l.write_all(b), None if is_aside() => io::stderr().write_all(b), None => io::stdout().write_all(b).and_then(|()| io::stdout().flush()) }.ok(); }
             Step::Made(n) => { self.rooted(|| n.keep(&self.o)).ok(); }
             _ => {}
         };

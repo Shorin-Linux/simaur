@@ -77,6 +77,28 @@ fn verdict(v: &Verdict) -> String {
 }
 fn why(v: &Verdict) -> Option<&str> { if let Verdict::Unsafe { why, .. } = v { Some(why.as_str()).filter(|w| !w.is_empty()) } else { None } }
 pub fn title(s: &str, colour: bool) -> String { if colour { format!("\x1b[1;36m=== {s} ===\x1b[0m") } else { format!("=== {s} ===") } }
+/// makepkg's own colours, which it leaves out as it isn't a terminal it writes to: how its lines begin, and what that looks like.
+const MARKS: [(&[u8], &str); 4] = [(b"==> ERROR:", "31"), (b"==> WARNING:", "33"), (b"==>", "32"), (b"  ->", "34")];
+#[derive(Default)]
+pub struct Paint { /** Somewhere in a line, not where it begins. */ within: bool, /** To the end of it. */ bold: bool }
+impl Paint {
+    pub fn pass(&mut self, b: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(b.len() + 64);
+        for l in b.split_inclusive(|c| *c == b'\n') {
+            let mut l = l;
+            if !self.within && let Some((w, c)) = MARKS.iter().find(|m| l.starts_with(m.0)) {
+                out.extend([format!("\x1b[1;{c}m").as_bytes(), w, b"\x1b[0m\x1b[1m"].concat());
+                (l, self.bold) = (&l[w.len()..], true);
+            }
+            self.within = !l.ends_with(b"\n");
+            if self.within { out.extend(l); continue; }
+            out.extend(&l[..l.len() - 1]);
+            if std::mem::take(&mut self.bold) { out.extend(b"\x1b[0m"); }
+            out.push(b'\n');
+        }
+        out
+    }
+}
 pub fn names(v: &[Item]) -> String { v.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(" ") }
 /// Those of which that's known.
 pub fn current(p: &Plan) -> String { p.current.iter().map(|i| i.name.as_str()).filter(|n| !p.unchecked.iter().any(|u| u == n)).collect::<Vec<_>>().join(" ") }
@@ -143,6 +165,12 @@ mod tests {
         let of = |v: &'static [(&str, &str)]| is_chinese(&|k| v.iter().find(|p| p.0 == k).map_or(String::new(), |p| p.1.into()));
         assert_eq!([of(&[("LANG", "zh_CN.UTF-8")]), of(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "zh_CN:en")]), of(&[("LANG", "zh_TW.UTF-8"), ("LC_ALL", "")])], [true; 3]);
         assert_eq!([of(&[]), of(&[("LANG", "zh_CN.UTF-8"), ("LC_ALL", "C.UTF-8")]), of(&[("LANG", "C.UTF-8"), ("LANGUAGE", "zh_CN")]), of(&[("LANG", "zh_CN.UTF-8"), ("LANGUAGE", "en")])], [false; 4]);
+    }
+    #[test]
+    fn what_makepkg_says() {
+        let mut p = Paint::default();
+        let all = [&b"==> Making a\n  -> b\nplain ==> c\n==> ERROR: d"[..], b" and e\n", b"==> WARNING: f\n", b"half", b"==> g\n"].map(|b| String::from_utf8(p.pass(b)).unwrap());
+        assert_eq!(all.concat(), "\x1b[1;32m==>\x1b[0m\x1b[1m Making a\x1b[0m\n\x1b[1;34m  ->\x1b[0m\x1b[1m b\x1b[0m\nplain ==> c\n\x1b[1;31m==> ERROR:\x1b[0m\x1b[1m d and e\x1b[0m\n\x1b[1;33m==> WARNING:\x1b[0m\x1b[1m f\x1b[0m\nhalf==> g\n");
     }
     #[test]
     fn what_other_programs_get() {
