@@ -1,7 +1,7 @@
 //! A folder of the caller's with finished packages, and what they were made from. Whoever builds in several goes, as something has to be installed in between or as it was cut off, finds there what's done.
 
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -39,6 +39,8 @@ impl Kept {
 }
 fn name(l: &Local, arch: &str) -> String { format!("{}-{}-{arch}{PACKAGE}", l.name, l.version) }
 fn time(m: &fs::Metadata) -> String { format!("{}.{:09}", m.mtime(), m.mtime_nsec()) }
+/// A new file there. Who else may write to the folder can't lead it elsewhere with a link, which matters if this is root.
+fn new_file(p: &Path) -> io::Result<File> { fs::remove_file(p).ok(); File::options().write(true).create_new(true).open(p) }
 /// Stands for a recipe, with every byte of every file.
 fn stamp(p: &Part) -> Result<String, Fail> {
     let heads: Vec<String> = p.recipe.files.iter().map(|f| format!("{} {} {}\n", f.path, f.runs, f.bytes.len())).collect();
@@ -69,7 +71,7 @@ impl Shelf {
         self.put(LIST, &(Json::from([("made", made.into()), ("bad", self.bad.iter().map(Json::from).collect::<Vec<_>>().into())]).write() + "\n"))
     }
     /// Puts a text there, all of it or nothing.
-    pub fn put(&self, name: &str, text: &str) -> io::Result<()> { let (to, new) = (self.d.join(name), self.d.join(format!(".{}.part", name.trim_start_matches('.')))); fs::write(&new, text).and_then(|()| fs::rename(&new, &to)).map_err(|e| at(&to, e)) }
+    pub fn put(&self, name: &str, text: &str) -> io::Result<()> { let (to, new) = (self.d.join(name), self.d.join(format!(".{}.part", name.trim_start_matches('.')))); new_file(&new).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|()| fs::rename(&new, &to)).map_err(|e| at(&to, e)) }
     pub fn path(&self, b: &Built) -> PathBuf { self.d.join(name(&b.local, &b.arch)) }
 
     /// All of a part, if it was made from just this recipe and is still there. What was odd about it was said when it was built.
@@ -89,7 +91,7 @@ impl Shelf {
         let mut packages = vec![];
         for b in v {
             let (to, new) = (self.path(b), self.d.join(".package.part"));
-            let time = again(&b.file).and_then(|mut f| { let mut o = File::create(&new)?; io::copy(&mut f, &mut o)?; fs::rename(&new, &to)?; Ok(time(&o.metadata()?)) }).map_err(|e| { fs::remove_file(&new).ok(); at(&to, e) })?;
+            let time = again(&b.file).and_then(|mut f| { let mut o = new_file(&new)?; io::copy(&mut f, &mut o)?; fs::rename(&new, &to)?; Ok(time(&o.metadata()?)) }).map_err(|e| { fs::remove_file(&new).ok(); at(&to, e) })?;
             packages.push(Kept { size: b.size, time, sum: b.sum.clone(), arch: b.arch.clone(), date: b.date, local: b.local.clone() });
         }
         let (old, mut list): (Vec<Lot>, Vec<Lot>) = std::mem::take(&mut self.list).into_iter().partition(|l| l.base == p.recipe.base);
@@ -161,6 +163,17 @@ mod tests {
         let s = open(&d);
         assert!(s.gave_up(&p) && !s.gave_up(&other) && s.take(&other).is_some());
         assert_eq!(fs::read_dir(&d).unwrap().count(), 2);
+    }
+    #[test]
+    fn links_lead_nowhere() {
+        let t = tempfile::tempdir().unwrap();
+        let (d, mine) = (t.path().join("s"), t.path().join("mine"));
+        fs::write(&mine, "mine").unwrap();
+        let mut s = open(&d);
+        for f in [".package.part", ".simaur.part", ".list.part", "a-1-1-any.pkg.tar.zst", "list"] { std::os::unix::fs::symlink(&mine, d.join(f)).unwrap(); }
+        s.keep(&part("a", ""), &[built(t.path(), "1-1", "one")]).unwrap();
+        s.put("list", "text").unwrap();
+        assert_eq!((fs::read_to_string(&mine).unwrap(), fs::read_to_string(d.join("a-1-1-any.pkg.tar.zst")).unwrap(), fs::read_to_string(d.join("list")).unwrap()), ("mine".into(), "one".into(), "text".into()));
     }
     #[test]
     fn only_a_folder_of_its_own() {
