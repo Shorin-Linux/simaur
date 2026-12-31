@@ -145,18 +145,19 @@ impl<'a> Ask<'a> {
     fn is_stopped(&self) -> bool { self.stop.load(Relaxed) }
     fn missed(&self, m: Miss, who: &str) -> Fail { if self.is_stopped() { Fail::Stopped } else if m == Miss::Down { Fail::Offline } else { Fail::Server(who.trim_start_matches("https://").into()) } }
     /// Those of these packages that there are, each by the state to take. `need` is what each has to be, which is its name at least.
-    pub fn look(&self, needs: &[(String, String)]) -> Result<HashMap<String, Found>, Fail> {
+    pub fn look(&self, needs: &[(String, String)]) -> Result<HashMap<String, Found>, Fail> { match self.seek(needs) { (out, None) => Ok(out), (_, Some(f)) => Err(f) } }
+    /// The same, and why it can't be told of the others whether there are such.
+    pub fn seek(&self, needs: &[(String, String)]) -> (HashMap<String, Found>, Option<Fail>) {
         let new: Vec<&(String, String)> = { let k = self.known(); needs.iter().filter(|(n, need)| !self.alone && is_name(n) && k.names.get(n).is_none_or(|b| b.half && b.pick(need).is_none())).collect() };
         let miss = self.ask(&new);
-        let (k, mut out) = (self.known(), HashMap::new());
+        let (k, mut out, mut why) = (self.known(), HashMap::new(), None);
         for (name, need) in needs {
             match k.names.get(name).and_then(|b| b.pick(need)) {
                 Some(f) => { out.insert(name.clone(), f); }
-                // Without the AUR it can't be told whether there's one.
-                None => if let Some(m) = miss && new.iter().any(|n| n.0 == *name) { return Err(self.missed(m, &self.o.aur)); }
+                None => if let Some(m) = miss && new.iter().any(|n| n.0 == *name) { why = Some(self.missed(m, &self.o.aur)); }
             }
         }
-        Ok(out)
+        (out, why)
     }
     /// Asks both about these. What went wrong with the AUR comes back.
     fn ask(&self, v: &[&(String, String)]) -> Option<Miss> {

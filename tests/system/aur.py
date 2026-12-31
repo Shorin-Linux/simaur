@@ -1,5 +1,5 @@
 # aur.py: an AUR and a VAUR of our own for the disposable root, by their real names. As root there: aur.py setup <recipes.py> makes the repositories in /srv/aur and has the system trust them; aur.py serve serves them.
-# While /tmp/net-off is there nobody gets an answer, and while /tmp/net-slow is there each takes as many seconds.
+# While /tmp/net-off is there nobody gets an answer, while /tmp/aur-off is there only VAUR gives one, and while /tmp/net-slow is there each takes as many seconds.
 import os, sys, json, ssl, subprocess, http.server, urllib.parse, time, shutil, re
 if os.environ.get('SIMAUR_BOX') != '1': sys.exit('Only for a disposable system. SIMAUR_BOX=1 says that this is one.')
 R = '/srv/aur'
@@ -69,6 +69,7 @@ class H(http.server.BaseHTTPRequestHandler):
             if p.startswith('/api/packages/'): n = p[14:]; return self.say(200, json.dumps(d['vaur'][n]).encode()) if n in d['vaur'] else self.say(404, b'{"error":"Package not found"}')
             f = os.path.realpath(R + '/vaur' + p)
             return self.say(200, open(f, 'rb').read(), 'text/plain') if f.startswith(R + '/vaur/') and os.path.isfile(f) else self.say(404, b'')
+        if os.path.exists('/tmp/aur-off'): self.connection.close(); return
         p = p.removeprefix('/sub')
         if p == '/rpc/v5/info': return self.say(200, json.dumps({'version': 5, 'type': 'multiinfo', 'results': [info[n] for n in q.get('arg[]', []) if n in info]}).encode())
         if p.startswith('/rpc/v5/search/'): n = p[15:]; v = [i for i in info.values() if any(re.split('[<>=]', x)[0] == n for x in i.get('Provides', []) + [i['Name']])]; return self.say(200, json.dumps({'version': 5, 'type': 'search', 'results': v}).encode())

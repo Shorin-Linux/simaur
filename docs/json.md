@@ -142,7 +142,7 @@
 - `moving` 为 `true` 时，上游有新的提交，`new` 是构建文件中的版本，可能与 `old` 相同。
 - `ignored` 表示软件包在 `pacman.conf` 的 `IgnorePkg` 中，`simaur update` 不会更新它。
 - `missing` 是已安装、但是软件库和 AUR 中都没有的软件包。
-- `unchecked` 是未能检查是否有新版本的 `-git` 软件包，它们不在 `updates` 中。这时退出代码仍然是 0，所以只有 `updates` 和 `unchecked` 都为空时，才能确定没有新版本。
+- `unchecked` 是未能检查是否有新版本的软件包，例如无法连接 AUR 或者 `-git` 软件包的上游。它们不在 `updates` 中。这时退出代码仍然是 0，所以只有 `updates` 和 `unchecked` 都为空时，才能确定没有新版本。
 
 ## 安装和更新的结果
 

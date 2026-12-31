@@ -206,13 +206,18 @@ fn worked_out(own: &[String], w: &Wish, ask: &Ask) -> Result<Plan, No> {
     let have = |n: &str| l.iter().find(|l| l.name == n);
     let as_it_is = |l: &Local| Item { repo: "local".into(), name: l.name.clone(), version: l.version.clone() };
     for n in there.into_iter().chain(groups.iter().map(|g| g.1.clone())) { match have(&n) { Some(l) => p.current.push(as_it_is(l)), None => targets.push(n) } }
-    // What's installed is good enough if nobody can say whether there's a newer one.
-    let (mut found, miss) = match ask.look(&rest.iter().map(|n| (n.clone(), n.clone())).collect::<Vec<_>>()) { Ok(f) => (f, None), Err(f @ (Fail::Offline | Fail::Server(_))) if !w.renew => (HashMap::new(), Some(f)), Err(f) => return Err(f.into()) };
+    // What's installed is good enough if nobody can say whether there's a newer one, but not to be built anew.
+    let (mut found, miss) = ask.seek(&rest.iter().map(|n| (n.clone(), n.clone())).collect::<Vec<_>>());
+    if let Some(f) = &miss && (w.renew || *f == Fail::Stopped) { return Err(f.clone().into()); }
+    let lost: Vec<String> = rest.iter().filter(|n| p.rebuild && miss.is_some() && have(n).is_some() && !found.contains_key(*n)).cloned().collect();
+    if let Some(why) = &miss && !lost.is_empty() { return Err(No { why: why.clone(), of: lost }); }
     let mut old = vec![];
     for n in rest {
         match (found.remove(&n), have(&n)) {
             (Some(f), Some(l)) if !w.renew && !p.rebuild && !is_newer(&f.version, l, ask.o) => old.push((l, f)),
             (Some(f), _) => far.push(f),
+            // It has to be from the AUR, which doesn't have it.
+            (None, Some(_)) if w.far.contains(&n) && miss.is_none() => missing.push(n),
             (None, Some(l)) => { p.current.push(as_it_is(l)); if miss.is_some() { p.unchecked.push(n); } }
             (None, None) => asked.push(n),
         }

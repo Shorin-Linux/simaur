@@ -52,11 +52,13 @@ pub fn updates(o: &Options, stop: &AtomicBool) -> Result<Updates, Fail> {
     // Debugging symbols come with what they're for.
     let own: Vec<&Local> = all.iter().filter(|l| foreign.contains(&l.name) && !(l.name.ends_with("-debug") && all.iter().any(|a| l.name.strip_suffix("-debug") == Some(&a.name)))).collect();
     let ask = Ask::new(o, &room, stop)?;
-    let found = ask.look(&own.iter().map(|l| (l.name.clone(), l.name.clone())).collect::<Vec<_>>())?;
+    // VAUR may know some of them while the AUR can't be reached.
+    let (found, miss) = ask.seek(&own.iter().map(|l| (l.name.clone(), l.name.clone())).collect::<Vec<_>>());
+    if found.is_empty() && let Some(f) = miss { return Err(f); }
     let mut u = Updates { vaur: o.vaur, ..Default::default() };
     let mut same = vec![];
     let put = |u: &mut Updates, l: &Local, f: &Found, moving| u.list.push(Update { name: l.name.clone(), old: l.version.clone(), new: f.version.clone(), moving, verdict: f.verdict.clone(), ignored: pacman::is_ignored(&held, &l.name) });
-    for l in own { match found.get(&l.name) { Some(f) if is_newer(&f.version, l, o) => put(&mut u, l, f, l.name.ends_with(GIT)), Some(f) => same.push((l, f.clone())), None => u.missing.push(l.name.clone()) } }
+    for l in own { match found.get(&l.name) { Some(f) if is_newer(&f.version, l, o) => put(&mut u, l, f, l.name.ends_with(GIT)), Some(f) => same.push((l, f.clone())), None if miss.is_some() => u.unchecked.push(l.name.clone()), None => u.missing.push(l.name.clone()) } }
     for ((l, f), s) in same.iter().zip(moved(&same, &ask)) { match s { State::New(_) => put(&mut u, l, f, true), State::Unknown => u.unchecked.push(l.name.clone()), State::Same => {} } }
     if stop.load(Relaxed) { return Err(Fail::Stopped); }
     u.list.sort_by(|a, b| a.name.cmp(&b.name));
