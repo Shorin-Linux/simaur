@@ -132,7 +132,7 @@ fn keys(d: &Path, r: &Recipe, shut: bool, room: &Room, stop: &AtomicBool) -> Res
     let mut got: Vec<Option<Vec<u8>>> = names.iter().map(|k| r.files.iter().find(|f| f.path.eq_ignore_ascii_case(&format!("keys/pgp/{k}.asc"))).map(|f| f.bytes.clone())).collect();
     for at in KEYS {
         let rest: Vec<usize> = (0..names.len()).filter(|n| got[*n].is_none()).collect();
-        for (n, b) in rest.iter().zip(web::get(&rest.iter().map(|n| format!("{at}{}", names[*n])).collect::<Vec<_>>(), room, stop)) { got[*n] = b.ok(); }
+        for (n, b) in rest.iter().zip(web::get(&rest.iter().map(|n| format!("{at}{}", names[*n])).collect::<Vec<_>>(), room, stop, None)) { got[*n] = b.ok(); }
     }
     for b in got.into_iter().flatten() {
         fs::write(d.join("key"), b)?;

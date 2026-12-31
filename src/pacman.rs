@@ -1,5 +1,6 @@
 //! Asking pacman, as whoever we are: what's installed, what the repositories have, and what would happen. Nothing here changes anything.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -140,8 +141,22 @@ pub fn groups(names: &[String]) -> Vec<(String, String)> {
     // It's also an error if some aren't there.
     c.output().map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split_once(' ')).filter(|(_, n)| is_name(n)).map(|(g, n)| (g.to_owned(), n.to_owned())).collect()).unwrap_or_default()
 }
-/// What's installed that no repository has.
-pub fn foreign() -> Vec<String> { said(&["-Qmq"], &[]).unwrap_or_default().lines().map(str::to_owned).collect() }
+/// What's installed that no repository has. pacman takes four times as long to say it, as it reads all about all of them.
+pub fn foreign() -> Vec<String> {
+    let Some(there) = in_repositories() else { return said(&["-Qmq"], &[]).unwrap_or_default().lines().map(str::to_owned).collect() };
+    std::fs::read_dir(LOCAL).into_iter().flatten().flatten().filter_map(|e| named(e.file_name().to_str()?).map(str::to_owned)).filter(|n| !there.contains(n)).collect()
+}
+/// The names of all packages in the repositories, if all of their lists can be read.
+fn in_repositories() -> Option<HashSet<String>> {
+    let repos = setting("--repo-list");
+    let read = |r: &String| {
+        let o = command("/usr/bin/bsdtar").arg("-tf").arg(format!("{SYNC}/{r}.db")).output().ok().filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| named(l.split('/').next()?).map(str::to_owned)).collect::<Vec<_>>())
+    };
+    std::thread::scope(|s| repos.iter().map(|r| s.spawn(|| read(r))).collect::<Vec<_>>().into_iter().map(|t| t.join().ok()?).collect::<Option<Vec<_>>>()).filter(|v| !v.is_empty()).map(|v| v.into_iter().flatten().collect())
+}
+/// The name in what a package's folder is called.
+fn named(folder: &str) -> Option<&str> { folder.rsplitn(3, '-').nth(2).filter(|n| !n.is_empty()) }
 /// Whether the user holds this one back.
 pub fn is_ignored(patterns: &[String], name: &str) -> bool {
     let c = |s: &str| std::ffi::CString::new(s).unwrap_or_default();
@@ -192,6 +207,16 @@ pub mod tests {
     fn a_group_serves_nothing() {
         let needs = ["o-grp", "a", "sh", "lib.so=1", "b>=2", "b<2"].map(str::to_owned);
         assert_eq!(unserved("a|1-1|\nbash|5-1|sh\nc|1-1|lib.so=1-64 lib.so=1\nb|2-1|\n", &needs), ["o-grp", "b<2"]);
+        assert_eq!((named("gtk-doc-1:1.2-3"), named("a-1-1"), named("a-1"), named("")), (Some("gtk-doc"), Some("a"), None, None));
+    }
+    /// By pacman's own word.
+    #[test]
+    #[ignore = "needs pacman's lists"]
+    fn what_no_repository_has() {
+        let sorted = |mut v: Vec<String>| { v.sort(); v };
+        let v = sorted(foreign());
+        assert!(in_repositories().is_some_and(|r| r.len() > 1000 && r.contains("pacman")));
+        assert_eq!(v, sorted(said(&["-Qmq"], &[]).unwrap_or_default().lines().map(str::to_owned).collect()));
     }
     #[test]
     fn plans() {

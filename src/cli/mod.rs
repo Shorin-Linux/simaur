@@ -260,6 +260,7 @@ impl Run {
     fn rooted<T>(&self, f: impl FnOnce() -> T) -> T { match &self.user { Some(u) => u.as_root(f), None => f() } }
     fn show(&self, u: &Updates) {
         if !u.list.is_empty() { put(&words::updates(u, colour())); } else if u.unchecked.is_empty() { note(&tr!("AUR 软件包均为最新版本。", "all AUR packages are up to date.")); } else { note(&tr!("未发现可更新的 AUR 软件包。", "no AUR updates found.")); }
+        if let Some(why) = &u.why { warn(&if let Fail::Offline = why { let aur = self.o.aur.trim_start_matches("https://"); tr!("无法连接 {aur}。", "couldn't connect to {aur}.") } else { failed(why) }); }
         if !u.unchecked.is_empty() { warn(&words::unchecked(&u.unchecked)); }
         if !u.missing.is_empty() { warn(&tr!("AUR 中没有以下已安装的软件包：{}", "these installed packages aren't in the AUR: {}", u.missing.join(" "))); }
     }

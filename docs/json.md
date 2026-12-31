@@ -134,7 +134,8 @@
     { "name": "yay-bin", "old": "13.0.0-1", "new": "13.1.0-1", "moving": false, "ignored": false, "verdict": "safe", "danger": 1, "reason": "" }
   ],
   "missing": ["my-package"],
-  "unchecked": []
+  "unchecked": [],
+  "aur_error": null
 }
 ```
 
@@ -143,6 +144,7 @@
 - `ignored` 表示软件包在 `pacman.conf` 的 `IgnorePkg` 中，`simaur update` 不会更新它。
 - `missing` 是已安装、但是软件库和 AUR 中都没有的软件包。
 - `unchecked` 是未能检查是否有新版本的软件包，例如无法连接 AUR 或者 `-git` 软件包的上游。它们不在 `updates` 中。这时退出代码仍然是 0，所以只有 `updates` 和 `unchecked` 都为空时，才能确定没有新版本。
+- `aur_error` 说明 AUR 为什么没有返回 `unchecked` 中软件包的信息，格式与[错误](#错误)相同。如果 AUR 正常，只是 `-git` 软件包的上游没有返回信息，它就是 `null`。
 
 ## 安装和更新的结果
 

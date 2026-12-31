@@ -2,7 +2,7 @@
 //!
 //! VAUR has looked through many of them. What it has found harmless is taken from there, in just the state it has looked at. Everything else comes from the AUR, and so does that if VAUR can't hand it out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File as Open};
 use std::io::Read;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -18,13 +18,14 @@ use crate::fresh::State;
 use crate::history::History;
 use crate::info::{Info, finds_version};
 use crate::json::Json;
-use crate::process::{Room, command, run, said};
+use crate::process::{Room, command, run, said, watched};
 use crate::vaur::{SOON, VAUR, Verdict, judged};
 use crate::versions::{compare, fits, wish};
-use crate::web::{self, Miss, escape};
+use crate::web::{self, Miss, escape, within};
 use crate::{Fail, Options, each};
 
 pub const AUR: &str = "https://aur.archlinux.org";
+const GIT: &str = "/usr/bin/git";
 /// More than any recipe has: how many files, how large one is and all of them together, and how deep they are in folders.
 const FILES: usize = 512;
 const LARGE: usize = 4 << 20;
@@ -34,6 +35,8 @@ const DEEP: usize = 4;
 const LONG: Duration = Duration::from_secs(120);
 const LATE: Duration = Duration::from_secs(5);
 const HERE: Duration = Duration::from_secs(20);
+/// As many repositories are fetched at once.
+const ONCE: usize = 8;
 /// As many names go into one question.
 const NAMES: usize = 50;
 /// As many that provide the same are looked at.
@@ -127,11 +130,13 @@ impl Both {
 }
 /// What has been found out so far: what there is by a name, who provides something, the recipes, by their bases, and whether the projects of installed ones have changed.
 #[derive(Default)]
-pub struct Known { pub moved: HashMap<String, State>, names: HashMap<String, Both>, provide: HashMap<String, Vec<u8>>, recipes: HashMap<String, Result<Arc<Recipe>, Fail>> }
+pub struct Known { pub moved: HashMap<String, State>, /** Bases of which the AUR shows no page. */ pub pageless: HashSet<String>, /** The AUR didn't answer as it should when it was asked for one. */ pub no_page: Option<Miss>, names: HashMap<String, Both>, provide: HashMap<String, Vec<u8>>, recipes: HashMap<String, Result<Arc<Recipe>, Fail>> }
 /// Who asks, and where. Nothing is asked for twice.
-pub struct Ask<'a> { pub o: &'a Options, pub room: &'a Room, pub stop: &'a AtomicBool, known: Mutex<Known>, /** Nobody is asked, and there's no more than what's known. */ alone: bool }
+pub struct Ask<'a> { pub o: &'a Options, pub room: &'a Room, pub stop: &'a AtomicBool, known: Mutex<Known>, /** When it's over with asking, if there's such an end. */ pub end: Option<Instant>, /** Nobody is asked, and there's no more than what's known. */ alone: bool }
 impl<'a> Ask<'a> {
-    pub fn new(o: &'a Options, room: &'a Room, stop: &'a AtomicBool) -> Result<Self, Fail> { if is_address(&o.aur) { Ok(Ask { o, room, stop, known: Mutex::default(), alone: false }) } else { Err(Fail::Server(o.aur.clone())) } }
+    pub fn new(o: &'a Options, room: &'a Room, stop: &'a AtomicBool) -> Result<Self, Fail> { if is_address(&o.aur) { Ok(Ask { o, room, stop, known: Mutex::default(), end: None, alone: false }) } else { Err(Fail::Server(o.aur.clone())) } }
+    /// Whatever isn't there by then isn't waited for.
+    pub fn until(self, end: Instant) -> Self { Ask { end: Some(end), ..self } }
     /// With only these recipes.
     pub fn alone<'r>(o: &'a Options, room: &'a Room, stop: &'a AtomicBool, v: impl Iterator<Item = &'r Arc<Recipe>>) -> Self {
         let mut k = Known::default();
@@ -139,11 +144,11 @@ impl<'a> Ask<'a> {
             for n in r.info.packages() { k.names.insert(n.into(), Both { aur: Some(Found { name: n.into(), base: r.base.clone(), version: r.info.version.clone(), provides: r.info.of(n, "provides"), votes: 0, verdict: r.verdict.clone(), commit: None, about: None }), vaur: None, verdict: r.verdict.clone(), failed: false, half: false }); }
             k.recipes.insert(r.base.clone(), Ok(r.clone()));
         }
-        Ask { o, room, stop, known: Mutex::new(k), alone: true }
+        Ask { o, room, stop, known: Mutex::new(k), end: None, alone: true }
     }
     pub fn known(&self) -> MutexGuard<'_, Known> { self.known.lock().unwrap_or_else(|e| e.into_inner()) }
     fn is_stopped(&self) -> bool { self.stop.load(Relaxed) }
-    fn missed(&self, m: Miss, who: &str) -> Fail { if self.is_stopped() { Fail::Stopped } else if m == Miss::Down { Fail::Offline } else { Fail::Server(who.trim_start_matches("https://").into()) } }
+    pub fn missed(&self, m: Miss, who: &str) -> Fail { if self.is_stopped() { Fail::Stopped } else if m == Miss::Down { Fail::Offline } else { Fail::Server(who.trim_start_matches("https://").into()) } }
     /// Those of these packages that there are, each by the state to take. `need` is what each has to be, which is its name at least.
     pub fn look(&self, needs: &[(String, String)]) -> Result<HashMap<String, Found>, Fail> { match self.seek(needs) { (out, None) => Ok(out), (_, Some(f)) => Err(f) } }
     /// The same, and why it can't be told of the others whether there are such.
@@ -170,9 +175,9 @@ impl<'a> Ask<'a> {
         let is_all = |a: &[Result<Vec<u8>, Miss>]| a.len() == needs.len() && needs.iter().zip(a).all(|(n, a)| Both::of(&n.0, None, Some(a.as_ref().map_err(|m| *m).and_then(read))).pick(&n.1).is_some());
         let (aur, vaur, half) = std::thread::scope(|s| {
             let mut half = false;
-            let mut vaur = (self.o.vaur && p.asks()).then(|| s.spawn(|| web::get(&v.iter().map(|n| format!("{VAUR}/api/packages/{}", escape(n))).collect::<Vec<_>>(), self.room, &off)));
+            let mut vaur = (self.o.vaur && p.asks()).then(|| s.spawn(|| web::get(&v.iter().map(|n| format!("{VAUR}/api/packages/{}", escape(n))).collect::<Vec<_>>(), self.room, &off, self.end)));
             let begun = Instant::now();
-            let aur = s.spawn(|| web::get(&urls, self.room, &end));
+            let aur = s.spawn(|| web::get(&urls, self.room, &end, self.end));
             let mut said = None;
             while !aur.is_finished() {
                 if let Some(t) = vaur.take_if(|t| t.is_finished()) { said = t.join().ok(); half = said.as_deref().is_some_and(is_all); }
@@ -206,7 +211,7 @@ impl<'a> Ask<'a> {
         let mut out: Vec<Vec<Found>> = deps.iter().map(|d| by.get(wish(d).0).cloned().into_iter().collect()).collect();
         let rest: Vec<usize> = (0..deps.len()).filter(|n| out[*n].is_empty()).collect();
         let new: Vec<&str> = { let k = self.known(); rest.iter().map(|n| wish(&deps[*n]).0).filter(|n| !self.alone && !k.provide.contains_key(*n)).collect() };
-        let answers = web::get(&new.iter().map(|n| format!("{}/rpc/v5/search/{}?by=provides", self.o.aur, escape(n))).collect::<Vec<_>>(), self.room, self.stop);
+        let answers = web::get(&new.iter().map(|n| format!("{}/rpc/v5/search/{}?by=provides", self.o.aur, escape(n))).collect::<Vec<_>>(), self.room, self.stop, self.end);
         for (n, a) in new.into_iter().zip(answers) { let b = a.map_err(|m| self.missed(m, &self.o.aur))?; self.known().provide.insert(n.into(), b); }
         for n in rest {
             let names = { let k = self.known(); if self.alone { let mut v: Vec<String> = k.names.keys().cloned().collect(); v.sort(); v } else { k.provide.get(wish(&deps[n]).0).map(|b| providers(b, &self.o.prefer)).unwrap_or_default() } };
@@ -218,7 +223,7 @@ impl<'a> Ask<'a> {
 
     /// Fetches the recipes of all these, several at once.
     pub fn fetch(&self, v: &[Found]) -> Vec<Result<Arc<Recipe>, Fail>> {
-        each(v, &|f| {
+        each(v, ONCE, &|f| {
             if let Some(r) = self.known().recipes.get(&f.base) { return r.clone(); }
             let r = match self.o.recipes.iter().find(|r| r.base == f.base && r.info.packages().any(|n| n == f.name)) { Some(r) => Ok(judged_now(r, f)), None => self.one(f).map(Arc::new) };
             self.known().recipes.insert(f.base.clone(), r.clone());
@@ -240,7 +245,7 @@ impl<'a> Ask<'a> {
         let fetch = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false", "-c", "http.lowSpeedLimit=256", "-c", if f.commit.is_some() { "http.lowSpeedTime=5" } else { "http.lowSpeedTime=30" }, "-c", "http.userAgent=simaur", "-c", "credential.helper=", "fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance"];
         let once = |how: &[&str]| -> std::io::Result<Option<String>> {
             let mut out = vec![];
-            let ok = run(git(&d.join("r.git"), &fetch).args(how).args(["--", &url, "HEAD:refs/heads/simaur"]), stop, Some(LONG), true, &mut |b| if out.len() < LARGE { out.extend_from_slice(b) })?;
+            let ok = run(far_git(&d.join("r.git"), &fetch).args(how).args(["--", &url, "HEAD:refs/heads/simaur"]), stop, Some(within(LONG, self.end)), true, &mut |b| if out.len() < LARGE { out.extend_from_slice(b) })?;
             Ok((!ok).then(|| String::from_utf8_lossy(&out).into_owned()))
         };
         // VAUR can't do that, and the state that was looked at may not be the last one.
@@ -282,8 +287,10 @@ fn providers(b: &[u8], prefer: &[String]) -> Vec<String> {
 }
 
 /// git in that folder, without anything the user has set.
-pub fn git(d: &Path, args: &[&str]) -> Command {
-    let mut c = command("/usr/bin/git");
+pub fn git(d: &Path, args: &[&str]) -> Command { git_by(command(GIT), d, args) }
+/// The same where it asks a server. It has others do that for it, who'd go on waiting for one that says nothing after it was ended.
+pub fn far_git(d: &Path, args: &[&str]) -> Command { git_by(watched(GIT), d, args) }
+fn git_by(mut c: Command, d: &Path, args: &[&str]) -> Command {
     c.envs([("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_TERMINAL_PROMPT", "0")]).arg("-C").arg(d).args(["-c", "core.hooksPath=/dev/null", "--no-replace-objects", "--literal-pathspecs"]).args(args);
     c
 }

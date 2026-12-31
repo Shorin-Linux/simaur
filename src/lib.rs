@@ -122,8 +122,11 @@ impl From<std::io::Error> for Fail {
 /// Works out all it takes to install these packages, from pacman's repositories or the AUR, and fetches their recipes. One that's called `aur/NAME` only counts if it's in the AUR.
 pub fn plan(names: &[String], o: &Options, stop: &AtomicBool) -> Result<Plan, Fail> { plan::make(names, false, o, stop) }
 
-/// How many are asked for at once.
-const ONCE: usize = 8;
-fn each<A: Sync, B: Send>(v: &[A], f: &(dyn Fn(&A) -> B + Sync)) -> Vec<B> {
-    v.chunks(ONCE).flat_map(|c| std::thread::scope(|s| c.iter().map(|a| s.spawn(|| f(a))).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect::<Vec<_>>())).collect()
+/// The same with each of them, so many at once. Whoever is done takes the next one, so nobody waits for the slowest.
+fn each<A: Sync, B: Send>(v: &[A], once: usize, f: &(dyn Fn(&A) -> B + Sync)) -> Vec<B> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let some = || { let mut out = vec![]; loop { let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed); let Some(a) = v.get(n) else { return out }; out.push((n, f(a))); } };
+    let mut all: Vec<(usize, B)> = std::thread::scope(|s| (0..once.min(v.len())).map(|_| s.spawn(some)).collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect());
+    all.sort_by_key(|a| a.0);
+    all.into_iter().map(|a| a.1).collect()
 }
