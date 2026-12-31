@@ -26,23 +26,24 @@ const KEPT: i64 = 30 * 24 * 60 * 60;
 const LARGE: usize = 16 << 10;
 const ALL: u64 = 4 << 20;
 
-/// What a recipe says about them. It's known by its version and when it was last changed.
+/// What a recipe says about them. It's known by whose it is, its version and when it was last changed.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Origin { pub base: String, version: String, changed: u64, time: i64, sources: Vec<String> }
+pub struct Origin { aur: String, pub base: String, version: String, changed: u64, time: i64, sources: Vec<String> }
 impl Origin {
-    pub fn new(f: &Found, i: &Info) -> Origin { Origin { base: f.base.clone(), version: f.version.clone(), changed: f.changed, time: now(), sources: i.projects() } }
+    pub fn new(f: &Found, i: &Info, o: &Options) -> Origin { Origin { aur: o.aur.clone(), base: f.base.clone(), version: f.version.clone(), changed: f.changed, time: now(), sources: i.projects() } }
     pub fn is_of(&self, f: &Found) -> bool { self.base == f.base && self.version == f.version && self.changed == f.changed }
     pub fn info(&self) -> Info { Info::of_projects(&self.base, &self.version, self.sources.clone()) }
-    fn write(&self) -> String { Json::from([("base", (&self.base).into()), ("version", (&self.version).into()), ("changed", self.changed.into()), ("time", (self.time as u64).into()), ("sources", self.sources.iter().map(Json::from).collect::<Vec<_>>().into())]).write() }
+    fn write(&self) -> String { Json::from([("aur", (&self.aur).into()), ("base", (&self.base).into()), ("version", (&self.version).into()), ("changed", self.changed.into()), ("time", (self.time as u64).into()), ("sources", self.sources.iter().map(Json::from).collect::<Vec<_>>().into())]).write() }
     fn read(l: &str) -> Option<Origin> {
         let j = Json::read(l)?;
         let sources = j.list("sources").iter().map(|s| if let Json::Text(s) = s { Some(s.clone()) } else { None }).collect::<Option<_>>()?;
-        let o = Origin { base: j.text("base")?.into(), version: j.text("version")?.into(), changed: j.number("changed")? as u64, time: j.number("time")? as i64, sources };
+        let o = Origin { aur: j.text("aur")?.into(), base: j.text("base")?.into(), version: j.text("version")?.into(), changed: j.number("changed")? as u64, time: j.number("time")? as i64, sources };
         (is_name(&o.base) && is_version(&o.version) && (0..KEPT).contains(&(now() - o.time))).then_some(o)
     }
 }
-/// All that's known from before.
-pub fn known(o: &Options) -> Vec<Origin> { let v = read(&file(o)); if v.is_empty() { read(&lasting(o)) } else { v } }
+/// What's known of this AUR's from before.
+pub fn known(o: &Options) -> Vec<Origin> { let mut v = all(o); v.retain(|k| k.aur == o.aur); v }
+fn all(o: &Options) -> Vec<Origin> { let v = read(&file(o)); if v.is_empty() { read(&lasting(o)) } else { v } }
 fn read(f: &Path) -> Vec<Origin> {
     if !f.metadata().is_ok_and(|m| m.is_file() && m.len() <= ALL) { return vec![]; }
     fs::read(f).map(|b| String::from_utf8_lossy(&b).lines().filter_map(Origin::read).collect()).unwrap_or_default()
@@ -50,8 +51,8 @@ fn read(f: &Path) -> Vec<Origin> {
 /// Remembers these too. If that can't be, they're just asked for again.
 pub fn keep(new: Vec<Origin>, o: &Options) {
     if new.is_empty() { return; }
-    let mut v = known(o);
-    v.retain(|k| !new.iter().any(|n| n.base == k.base));
+    let mut v = all(o);
+    v.retain(|k| !new.iter().any(|n| n.base == k.base && n.aur == k.aur));
     v.extend(new.into_iter().filter(|n| n.sources.iter().map(String::len).sum::<usize>() <= LARGE));
     write(&file(o), &v).ok();
 }
@@ -65,12 +66,15 @@ pub fn remember(o: &Options) -> io::Result<()> { let v = read(&file(o)); if v.is
 pub fn copied(v: &[&Found], ask: &Ask, end: Instant) -> Vec<Origin> {
     let v: Vec<&&Found> = v.iter().filter(|f| ask.o.aur == AUR && is_branch(&f.base) && (now() as u64).saturating_sub(f.changed) > BEHIND).collect();
     if v.is_empty() { return vec![]; }
-    let bases: Vec<String> = v.iter().map(|f| format!("refs/heads/{}", f.base)).collect();
-    fetched(bases, ask, end.min(Instant::now() + SOON)).unwrap_or_default().into_iter().filter_map(|i| Some(Origin::new(v.iter().find(|f| f.base == i.base && f.version == i.version)?, &i))).collect()
+    let got = fetched(v.iter().map(|f| branch(&f.base)).collect(), ask, end.min(Instant::now() + SOON)).unwrap_or_default();
+    v.iter().filter_map(|f| Some(Origin::new(f, told(f, &got)?, ask.o))).collect()
 }
+/// What its own branch says, whatever others say about it.
+fn told<'a>(f: &Found, got: &'a [(String, Info)]) -> Option<&'a Info> { got.iter().find(|g| g.0 == branch(&f.base)).map(|g| &g.1).filter(|i| i.base == f.base && i.version == f.version) }
+fn branch(base: &str) -> String { format!("refs/heads/{base}") }
 /// Git won't have the others as one, and then says nothing about any.
 fn is_branch(base: &str) -> bool { !base.contains("..") && !base.ends_with('.') && !base.ends_with(".lock") }
-fn fetched(mut all: Vec<String>, ask: &Ask, end: Instant) -> Option<Vec<Info>> {
+fn fetched(mut all: Vec<String>, ask: &Ask, end: Instant) -> Option<Vec<(String, Info)>> {
     let room = Room::new(&ask.o.cache).ok()?;
     let (d, time) = (room.path(), || within(SOON, Some(end)));
     run(&mut git(d, &["init", "-q", "--bare", "--template=", "."]), ask.stop, Some(SOON), false, &mut |_| {}).ok().filter(|ok| *ok)?;
@@ -87,7 +91,8 @@ fn fetched(mut all: Vec<String>, ask: &Ask, end: Instant) -> Option<Vec<Info>> {
         all.retain(|b| there.lines().any(|l| l.split_once('\t').is_some_and(|l| l.1 == b)));
         ok = !all.is_empty() && fetch(&all)?.0;
     }
-    ok.then(|| infos(d, &all.iter().map(|b| format!("{b}:.SRCINFO")).collect::<Vec<_>>(), ask.stop)).flatten().map(|v| v.into_iter().flatten().collect())
+    let v = ok.then(|| infos(d, &all.iter().map(|b| format!("{b}:.SRCINFO")).collect::<Vec<_>>(), ask.stop)).flatten()?;
+    Some(all.into_iter().zip(v).filter_map(|(b, i)| Some((b, i?))).collect())
 }
 
 #[cfg(test)]
@@ -103,14 +108,23 @@ mod tests {
             assert_eq!((is_name(b) || b == "..", is_branch(b)), (true, git), "{b}");
         }
     }
+    /// A branch only speaks for itself.
+    #[test]
+    fn nobody_speaks_for_others() {
+        let says = |b: &str, i: &str, from: &str| (branch(b), info(i, &format!("\tsource = git+https://x.org/{from}")));
+        let got = [says("evil-git", "a-git", "evil"), says("a-git", "a-git", "a"), says("b-git", "a-git", "b")];
+        let of = |n: &str, v: &str| told(&found(n, v), &got).map(|i| i.sources());
+        assert_eq!((of("a-git", "1-1"), of("a-git", "2-1")), (Some(vec!["git+https://x.org/a".to_owned()]), None));
+        assert_eq!((of("evil-git", "1-1"), of("b-git", "1-1"), of("c-git", "1-1")), (None, None, None));
+    }
     #[test]
     fn what_is_kept_is_read_back() {
         let t = tempfile::tempdir().unwrap();
         let o = Options::new(t.path().join("not there yet"));
         let (f, i) = (Found { changed: 7, ..found("a-git", "2-1") }, info("a-git", "\tsource = a::git+https://x.org/b.git\n\tsource = https://x.org/c.tar.gz\n\tsource = git+https://x.org/a#branch=\"d\"\n\tsource = svn+https://x.org/e"));
-        let a = Origin::new(&f, &i);
+        let a = Origin::new(&f, &i, &o);
         assert_eq!((a.sources.len(), a.info().moving(), a.info().is_beyond()), (3, i.moving(), true));
-        keep(vec![a.clone(), Origin::new(&found("b-git", "1-1"), &info("b-git", ""))], &o);
+        keep(vec![a.clone(), Origin::new(&found("b-git", "1-1"), &info("b-git", ""), &o)], &o);
         assert_eq!((known(&o)[0].clone(), known(&o).len()), (a.clone(), 2));
         // Another version, or changed without one.
         assert!(a.is_of(&f) && !a.is_of(&Found { version: "2-2".into(), ..f.clone() }) && !a.is_of(&Found { changed: 8, ..f.clone() }) && !a.is_of(&Found { base: "b-git".into(), ..f.clone() }));
@@ -127,6 +141,12 @@ mod tests {
         keep(vec![new.clone()], &o);
         assert_eq!(known(&o), [new]);
         assert_eq!(fs::read_dir(&o.cache).unwrap().count(), 1);
+        // Another AUR has its own.
+        let two = Options { aur: "https://aur2.example.org".into(), ..o.clone() };
+        assert_eq!(known(&two), []);
+        let its = Origin::new(&f, &info("a-git", ""), &two);
+        keep(vec![its.clone()], &two);
+        assert_eq!((known(&two), known(&o)), (vec![its.clone()], vec![Origin { version: "2-2".into(), ..a.clone() }]));
         // One whose cache goes away.
         let other = Options { notes: o.notes.clone(), ..Options::new(t.path().join("room")) };
         assert_eq!(known(&other), known(&o));
@@ -134,6 +154,6 @@ mod tests {
         assert_eq!((known(&other), known(&o)), (vec![a.clone()], vec![Origin { version: "2-2".into(), ..a.clone() }]));
         remember(&other).unwrap();
         remember(&o).unwrap();
-        assert_eq!(known(&o), [a]);
+        assert_eq!((known(&o), known(&two)), (vec![a], vec![its]));
     }
 }

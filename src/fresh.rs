@@ -140,7 +140,7 @@ fn by_recipes(v: Those, ask: &Ask, end: Instant) {
             let enough = { let b = bad(); b.len() >= FEW || b.iter().any(|f| matches!(f, Fail::Busy(_))) };
             if enough || left(end).is_none() { return None; }
             match ask.fetch(&[(*f).clone()]).remove(0) {
-                Ok(r) => { let v: Vec<_> = l.iter().map(|l| (*l, r.info.clone())).collect(); s.spawn(move || by_infos(&v, ask, end)); Some(Origin::new(f, &r.info)) }
+                Ok(r) => { let v: Vec<_> = l.iter().map(|l| (*l, r.info.clone())).collect(); s.spawn(move || by_infos(&v, ask, end)); Some(Origin::new(f, &r.info, ask.o)) }
                 Err(f) => { if matches!(f, Fail::Offline | Fail::Server(_) | Fail::Busy(_)) { bad().push(f); } None }
             }
         }).into_iter().flatten().collect();

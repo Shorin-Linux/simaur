@@ -33,9 +33,19 @@ sh(['git', '-C', COPY, 'update-ref', 'refs/heads/m-2-git', 'refs/heads/m-0-git']
 P
 is "one is another there, and one has another version" "$(asked)" "2 2"; is "all are known" "$(all)" "$every"; is "that's remembered too" "$(asked)" "0 0"
 rm $P; mv $C $C.off; is "there's none" "$(asked)" "0 8"; is "all are known" "$(all)" "$every"; mv $C.off $C
-rm $P; MORE="--aur https://aur2.example.org"; is "another AUR has none" "$(asked | cut -d' ' -f1)" 0; is "all are known" "$(all)" "$every"; MORE=
+rm $P; MORE="--aur https://aur2.example.org"; is "another AUR has none" "$(asked | cut -d' ' -f1)" 0; is "all are known" "$(all)" "$every"
+MORE=; is "what that one says isn't taken for this one's" "$(asked)" "2 2"; is "all are known" "$(all)" "$every"; is "this one's stays" "$(asked)" "0 0"; MORE="--aur https://aur2.example.org"; is "and that one's" "$(asked)" "0 0"; MORE=
+echo "--- a branch that speaks for another"
 aur <<'P'
 info['m-5-git']['Version'] = '1-1'; add('m-2-git', p('m-2-git', more="source=('git+https://code.example.org/m2.git')\nsha256sums=(SKIP)"), LastModified=1700000000)
+commit(R + '/work/evil', {'PKGBUILD': 'x', '.SRCINFO': "pkgbase = m-1-git\n\tpkgver = 1\n\tpkgrel = 1\n\tarch = any\n\tsource = git+https://code.example.org/nowhere.git\n\npkgname = m-1-git\n"}, R + '/evil.git')
+sh(['git', '-C', COPY, 'fetch', '-q', R + '/evil.git', '+HEAD:refs/heads/m-0-git'], env=GIT)
+P
+rm $P; is "it isn't believed" "$(asked)" "2 1"; is "all are known" "$(all)" "$every"; is "nothing of it is remembered" "$(grep -c nowhere $P)" 0
+aur <<'P'
+sh(['git', '-C', COPY, 'fetch', '-q', R + '/git/m-0-git.git', '+HEAD:refs/heads/m-0-git'], env=GIT)
+P
+aur <<'P'
 add('m-6-git', p('m-6-git', more="source=('git+https://code.example.org/m6.git')\nsha256sums=(SKIP)"), srcinfo="pkgbase = m-6-git\n\tpkgdesc = " + "x" * 300000 + "\n\tpkgver = 1\n\tpkgrel = 1\n\tarch = any\n\tsource = git+https://code.example.org/m6.git\n\npkgname = m-6-git\n", LastModified=1700000000)
 P
 rm $P; is "one says too much to be read from the copy" "$(asked)" "2 1"; is "all are known" "$(all)" "$every"
